@@ -1,12 +1,14 @@
 # BrowLab — prototipo Android 0.1.0
 
-BrowLab es un proyecto Android de cámara-espejo en tiempo real. Esta primera entrega conecta CameraX con MediaPipe Face Landmarker y dibuja un perímetro preliminar para cada ceja usando puntos faciales de referencia.
+BrowLab es un proyecto Android de cámara-espejo y análisis facial local. La primera entrega conecta CameraX con MediaPipe Face Landmarker y dibuja un perímetro preliminar para cada ceja usando puntos faciales de referencia.
 
 ## Qué incluye esta versión
 
 - Cámara frontal como espejo, sin grabar ni guardar fotos.
 - Seguimiento facial local con MediaPipe Face Landmarker.
 - Dibujo superpuesto de los perímetros faciales aproximados de ambas cejas.
+- Escaneo guiado inicial de tres vistas con cámara trasera y almacenamiento local de puntos faciales derivados.
+- Opción para eliminar el perfil facial guardado desde la pantalla principal.
 - Líneas ajustables y puntos de referencia activables/desactivables.
 - Analizador CameraX con `STRATEGY_KEEP_ONLY_LATEST` para evitar acumular fotogramas atrasados.
 - Modelo facial descargado durante la compilación y verificado por SHA-256.
@@ -16,7 +18,15 @@ BrowLab es un proyecto Android de cámara-espejo en tiempo real. Esta primera en
 
 Los puntos de Face Landmarker describen la geometría facial/ceja estimada; **no segmentan cada pelo ni detectan todavía el borde real de densidad del vello**. Por eso el perímetro que aparece es una guía anatómica preliminar y la aplicación avisa que no se debe depilar siguiendo esas líneas todavía.
 
-La siguiente etapa de visión artificial debe localizar el pelo real de cada ceja, estimar su máscara/contorno con buena iluminación y separar pelo de piel. Después se podrá diseñar la forma más favorecedora dentro del crecimiento disponible y mostrar qué pelos quedan fuera. Esa función todavía no está implementada en esta primera entrega.
+La siguiente etapa de visión artificial debe localizar el pelo real de cada ceja, estimar su máscara/contorno con buena iluminación y separar pelo de piel. Después se podrá diseñar la forma más favorecedora dentro del crecimiento disponible y mostrar qué pelos quedan fuera. Esa función todavía no está implementada.
+
+## Próxima etapa: escaneo y perfil facial local
+
+El flujo previsto es una captura guiada con la cámara trasera: rostro frontal, giro aproximado de 45° a izquierda y derecha, y perfiles laterales opcionales. Las vistas permitirán estimar proporciones, contorno y asimetría; **no se presentará como una reconstrucción 3D exacta**.
+
+Después, la cámara frontal hará el análisis de detalle de las cejas. El perfil reutilizable guardará únicamente puntos faciales normalizados y medidas derivadas en almacenamiento privado de la aplicación. No se guardarán fotos ni vídeos del escaneo. El usuario podrá eliminar el perfil desde la aplicación.
+
+La clase `FacialProfileStore` guarda y elimina el perfil derivado en el almacenamiento privado de la app. La interfaz ya incorpora un flujo inicial de tres capturas con cámara trasera (frontal, giro a izquierda y giro a derecha), calcula proporciones 2D básicas desde la vista frontal y conserva los puntos normalizados de las tres vistas. El escaneo todavía no valida automáticamente el ángulo de giro ni genera una reconstrucción 3D; el usuario debe seguir las indicaciones visuales y mantener el rostro centrado.
 
 ## Tecnología fijada
 
@@ -26,7 +36,7 @@ La siguiente etapa de visión artificial debe localizar el pelo real de cada cej
 - MediaPipe Tasks Vision 1.5.0.
 - Orientado inicialmente a ARM64 (REDMAGIC 9S Pro).
 
-Las versiones de CameraX y MediaPipe se basaron en los listados de versiones disponibles y en la guía oficial de MediaPipe. La guía oficial documenta Android API 28+ y el uso de `tasks-vision` para cámara en vivo: https://developers.google.com/edge/mediapipe/solutions/setup_android
+La guía oficial de MediaPipe documenta Android API 28+ y el uso de `tasks-vision` para cámara en vivo: https://developers.google.com/edge/mediapipe/solutions/setup_android
 
 ## Estructura
 
@@ -39,7 +49,8 @@ BrowLab/
 │       ├── AndroidManifest.xml
 │       ├── java/com/browlab/app/
 │       │   ├── MainActivity.java
-│       │   └── BrowOverlayView.java
+│       │   ├── BrowOverlayView.java
+│       │   └── FacialProfileStore.java
 │       └── res/values/styles.xml
 ├── scripts/
 │   ├── fetch_model.sh
@@ -51,7 +62,7 @@ BrowLab/
 
 ## Preparar en Termux
 
-1. Descarga `BrowLab_Source_0.1.0.zip` y extráelo en `Almacenamiento interno/Download/` para que quede `Download/BrowLab/`.
+1. Descarga el código y extráelo en `Almacenamiento interno/Download/BrowLab/`.
 2. En Termux, ejecuta primero `termux-setup-storage` y acepta el permiso.
 3. Ejecuta:
 
@@ -59,29 +70,17 @@ BrowLab/
 bash "$HOME/storage/shared/Download/BrowLab/scripts/termux_first_run.sh"
 ```
 
-El script guarda `00_BACKUP/initial_state.txt` **antes** de instalar paquetes de Termux. Después instala Git, curl, unzip, zip y coreutils. No modifica ajustes de Android ni requiere root.
+El script guarda `00_BACKUP/initial_state.txt` antes de instalar paquetes de Termux. No modifica ajustes de Android ni requiere root.
 
 ## Obtener el APK
 
-La edición y gestión del proyecto se hace desde Termux. La compilación Android está configurada en GitHub Actions para evitar depender de un Android SDK nativo en ARM dentro de Termux.
+La compilación Android está configurada en GitHub Actions.
 
-1. Crea un repositorio vacío en https://github.com/new (por ejemplo `BrowLab`).
-2. Desde Termux:
+1. Abre la pestaña **Actions** del repositorio.
+2. Al finalizar una ejecución correcta, abre el artefacto `BrowLab-debug-apk` y extrae `app-debug.apk`.
+3. Instala el APK en el REDMAGIC y concede el permiso de cámara.
 
-```bash
-cd "$HOME/storage/shared/Download/BrowLab"
-git init -b main
-git add .
-git commit -m "BrowLab 0.1.0: live facial and eyebrow guides"
-git remote add origin https://github.com/TU_USUARIO/BrowLab.git
-git push -u origin main
-```
-
-3. Abre la pestaña **Actions** del repositorio. El flujo `BrowLab Android APK` compila el proyecto.
-4. Al finalizar, abre la ejecución más reciente, baja el artefacto `BrowLab-debug-apk` y extrae `app-debug.apk`.
-5. Instala el APK en el REDMAGIC y concede el permiso de cámara.
-
-El APK inicial será de depuración. No está firmado para distribución pública en Google Play.
+El APK de depuración no está firmado para distribución pública en Google Play.
 
 ## Compilar en una máquina con Android SDK
 
@@ -97,8 +96,10 @@ El build descarga automáticamente el modelo oficial `face_landmarker.task` y co
 
 - La app solicita únicamente permiso de cámara.
 - No declara permiso de Internet.
-- No graba, guarda ni transmite fotogramas.
-- La cámara se procesa en memoria en el dispositivo.
+- El escaneo no conservará fotos ni vídeos.
+- El perfil facial persistente contendrá solo datos geométricos derivados, almacenados en preferencias privadas de la app.
+- El perfil podrá eliminarse desde la aplicación cuando la interfaz de gestión esté integrada.
+- El análisis de cámara se realiza en memoria en el dispositivo.
 
 ## Licencias y atribuciones
 

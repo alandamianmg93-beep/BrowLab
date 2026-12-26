@@ -2,8 +2,14 @@ name: BrowLab Android APK
 
 on:
   push:
+    branches: [main, feature/facial-profile-scan]
+  pull_request:
     branches: [main]
   workflow_dispatch:
+
+concurrency:
+  group: browlab-build-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
