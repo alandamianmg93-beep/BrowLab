@@ -5,6 +5,7 @@ import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.PointF;
+import android.util.Rational;
 import android.graphics.Matrix;
 import android.os.Bundle;
 import android.os.SystemClock;
@@ -26,8 +27,13 @@ import androidx.camera.core.ImageCapture;
 import androidx.camera.core.ImageCaptureException;
 import androidx.camera.core.ImageProxy;
 import androidx.camera.core.Preview;
+import androidx.camera.core.UseCaseGroup;
+import androidx.camera.core.ViewPort;
 import androidx.camera.lifecycle.ProcessCameraProvider;
 import androidx.camera.view.PreviewView;
+import androidx.camera.view.transform.CoordinateTransform;
+import androidx.camera.view.transform.ImageProxyTransformFactory;
+import androidx.camera.view.transform.OutputTransform;
 import androidx.core.content.ContextCompat;
 
 import com.google.common.util.concurrent.ListenableFuture;
@@ -77,6 +83,7 @@ public final class MainActivity extends ComponentActivity {
     private volatile int frameWidth = 640;
     private volatile int frameHeight = 480;
     private volatile int frameRotation = 0;
+    private volatile Matrix analysisToPreviewMatrix;
     private boolean showContours = true;
     private boolean showPoints = true;
     private volatile List<float[]> latestFaceLandmarks = new ArrayList<>();
@@ -324,7 +331,13 @@ public final class MainActivity extends ComponentActivity {
             for (int index : required) {
                 if (index >= 0 && index < face.size()) {
                     NormalizedLandmark landmark = face.get(index);
-                    points.put(index, new PointF(landmark.x(), landmark.y()));
+                    float[] coordinate = {
+                            landmark.x() * width,
+                            landmark.y() * height
+                    };
+                    Matrix transform = analysisToPreviewMatrix;
+                    if (transform != null) transform.mapPoints(coordinate);
+                    points.put(index, new PointF(coordinate[0], coordinate[1]));
                 }
             }
 
@@ -332,7 +345,7 @@ public final class MainActivity extends ComponentActivity {
             int height = frameHeight;
             int rotation = frameRotation;
             runOnUiThread(() -> {
-                overlayView.setFace(points, width, height, rotation, !scanMode);
+                overlayView.setFaceMappedToPreview(points);
                 if (!scanMode) statusText.setText("Rostro detectado · Guías faciales en tiempo real");
             });
         } finally {
@@ -549,13 +562,24 @@ public final class MainActivity extends ComponentActivity {
                 analysis.setAnalyzer(cameraExecutor, this::analyzeFrame);
 
                 cameraProvider.unbindAll();
-                activeCamera = cameraProvider.bindToLifecycle(
-                        this,
-                        selector,
-                        preview,
-                        analysis,
-                        stillCapture
-                );
+                ViewPort viewPort = previewView.getViewPort();
+                if (viewPort == null) {
+                    int viewWidth = Math.max(1, previewView.getWidth());
+                    int viewHeight = Math.max(1, previewView.getHeight());
+                    int displayRotation = previewView.getDisplay() != null
+                            ? previewView.getDisplay().getRotation() : getWindowManager().getDefaultDisplay().getRotation();
+                    viewPort = new ViewPort.Builder(
+                            new Rational(viewWidth, viewHeight), displayRotation)
+                            .setScaleType(ViewPort.FILL_CENTER)
+                            .build();
+                }
+                UseCaseGroup useCaseGroup = new UseCaseGroup.Builder()
+                        .setViewPort(viewPort)
+                        .addUseCase(preview)
+                        .addUseCase(analysis)
+                        .addUseCase(stillCapture)
+                        .build();
+                activeCamera = cameraProvider.bindToLifecycle(this, selector, useCaseGroup);
                 runOnUiThread(() -> {
                     if (selector == CameraSelector.DEFAULT_BACK_CAMERA
                             && activeCamera.getCameraInfo().hasFlashUnit()) {
@@ -698,6 +722,20 @@ public final class MainActivity extends ComponentActivity {
             if (landmarker == null) return;
 
             int rotation = imageProxy.getImageInfo().getRotationDegrees();
+            try {
+                ImageProxyTransformFactory transformFactory = new ImageProxyTransformFactory();
+                transformFactory.setUsingCropRect(true);
+                transformFactory.setUsingRotationDegrees(true);
+                OutputTransform sourceTransform = transformFactory.getOutputTransform(imageProxy);
+                OutputTransform targetTransform = previewView.getOutputTransform();
+                if (targetTransform != null) {
+                    Matrix mapping = new Matrix();
+                    new CoordinateTransform(sourceTransform, targetTransform).transform(mapping);
+                    analysisToPreviewMatrix = mapping;
+                }
+            } catch (Exception ignored) {
+                analysisToPreviewMatrix = null;
+            }
             Bitmap sourceBitmap = imageProxy.toBitmap();
             Bitmap uprightBitmap = sourceBitmap;
             if (rotation != 0) {
