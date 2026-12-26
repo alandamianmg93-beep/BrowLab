@@ -20,6 +20,7 @@ import android.widget.TextView;
 
 import androidx.activity.ComponentActivity;
 import androidx.annotation.NonNull;
+import androidx.annotation.OptIn;
 import androidx.camera.core.Camera;
 import androidx.camera.core.CameraSelector;
 import androidx.camera.core.ImageAnalysis;
@@ -31,6 +32,7 @@ import androidx.camera.core.UseCaseGroup;
 import androidx.camera.core.ViewPort;
 import androidx.camera.lifecycle.ProcessCameraProvider;
 import androidx.camera.view.PreviewView;
+import androidx.camera.view.TransformExperimental;
 import androidx.camera.view.transform.CoordinateTransform;
 import androidx.camera.view.transform.ImageProxyTransformFactory;
 import androidx.camera.view.transform.OutputTransform;
@@ -60,6 +62,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
 
 /** First BrowLab prototype: live face landmarks and preliminary eyebrow perimeter guides. */
+@OptIn(markerClass = TransformExperimental.class)
 public final class MainActivity extends ComponentActivity {
     private static final int CAMERA_PERMISSION_REQUEST = 4101;
     private final ExecutorService cameraExecutor = Executors.newSingleThreadExecutor();
@@ -576,10 +579,14 @@ public final class MainActivity extends ComponentActivity {
                 analysis.setAnalyzer(cameraExecutor, this::analyzeFrame);
 
                 cameraProvider.unbindAll();
+                if (previewView.getWidth() <= 0 || previewView.getHeight() <= 0) {
+                    previewView.post(() -> startCamera(selector));
+                    return;
+                }
                 ViewPort viewPort = previewView.getViewPort();
                 if (viewPort == null) {
-                    int viewWidth = Math.max(1, previewView.getWidth());
-                    int viewHeight = Math.max(1, previewView.getHeight());
+                    int viewWidth = previewView.getWidth();
+                    int viewHeight = previewView.getHeight();
                     int displayRotation = previewView.getDisplay() != null
                             ? previewView.getDisplay().getRotation() : getWindowManager().getDefaultDisplay().getRotation();
                     viewPort = new ViewPort.Builder(
