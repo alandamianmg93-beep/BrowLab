@@ -5,6 +5,7 @@ import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.PointF;
+import android.graphics.Matrix;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.Gravity;
@@ -402,15 +403,24 @@ public final class MainActivity extends ComponentActivity {
             FaceLandmarker landmarker = faceLandmarker;
             if (landmarker == null) return;
 
-            frameWidth = imageProxy.getWidth();
-            frameHeight = imageProxy.getHeight();
-            frameRotation = imageProxy.getImageInfo().getRotationDegrees();
+            int rotation = imageProxy.getImageInfo().getRotationDegrees();
+            Bitmap sourceBitmap = imageProxy.toBitmap();
+            Bitmap uprightBitmap = sourceBitmap;
+            if (rotation != 0) {
+                Matrix rotationMatrix = new Matrix();
+                rotationMatrix.postRotate(rotation);
+                uprightBitmap = Bitmap.createBitmap(sourceBitmap, 0, 0,
+                        sourceBitmap.getWidth(), sourceBitmap.getHeight(), rotationMatrix, true);
+                if (uprightBitmap != sourceBitmap) sourceBitmap.recycle();
+            }
 
-            Bitmap bitmap = imageProxy.toBitmap();
-            MPImage mpImage = new BitmapImageBuilder(bitmap).build();
-            ImageProcessingOptions imageOptions = ImageProcessingOptions.builder()
-                    .setRotationDegrees(frameRotation)
-                    .build();
+            // Feed MediaPipe an already-upright bitmap. This keeps landmark coordinates
+            // in the same orientation as PreviewView and avoids applying rotation twice.
+            frameWidth = uprightBitmap.getWidth();
+            frameHeight = uprightBitmap.getHeight();
+            frameRotation = 0;
+            MPImage mpImage = new BitmapImageBuilder(uprightBitmap).build();
+            ImageProcessingOptions imageOptions = ImageProcessingOptions.builder().build();
 
             long now = SystemClock.uptimeMillis();
             long timestamp = lastTimestamp.updateAndGet(previous -> Math.max(now, previous + 1));
