@@ -67,6 +67,8 @@ public final class MainActivity extends ComponentActivity {
     private volatile List<float[]> latestFaceLandmarks = new ArrayList<>();
     private boolean scanMode = false;
     private int scanStep = 0;
+    private double frontalNoseOffset = Double.NaN;
+    private double firstTurnDelta = Double.NaN;
     private JSONObject scanViews = new JSONObject();
     private Button scanButton;
 
@@ -288,7 +290,7 @@ public final class MainActivity extends ComponentActivity {
             int rotation = frameRotation;
             runOnUiThread(() -> {
                 overlayView.setFace(points, width, height, rotation, !scanMode);
-                statusText.setText("Rostro detectado · Guías faciales en tiempo real");
+                if (!scanMode) statusText.setText("Rostro detectado · Guías faciales en tiempo real");
             });
         } finally {
             input.close();
@@ -298,6 +300,8 @@ public final class MainActivity extends ComponentActivity {
     private void beginFacialScan() {
         scanMode = true;
         scanStep = 0;
+        frontalNoseOffset = Double.NaN;
+        firstTurnDelta = Double.NaN;
         scanViews = new JSONObject();
         latestFaceLandmarks = new ArrayList<>();
         scanButton.setText("CAPTURAR: ROSTRO FRONTAL");
@@ -307,12 +311,45 @@ public final class MainActivity extends ComponentActivity {
 
     private void captureScanView() {
         List<float[]> face = latestFaceLandmarks;
-        if (face == null || face.size() < 400) {
+        if (face == null || face.size() < 455) {
             statusText.setText("No detecto el rostro con claridad. Centra la cara e inténtalo de nuevo.");
             return;
         }
-        String[] names = {"front", "left45", "right45"};
-        String[] labels = {"frontal", "giro de 45° a tu izquierda", "giro de 45° a tu derecha"};
+
+        double noseOffset = noseOffset(face);
+        if (!Double.isFinite(noseOffset)) {
+            statusText.setText("No puedo estimar la orientación. Mantén visibles nariz y ambos lados del rostro.");
+            return;
+        }
+
+        final double minTurn = 0.12d;
+        final double maxTurn = 0.60d;
+        if (scanStep == 0) {
+            if (Math.abs(noseOffset) > 0.18d) {
+                statusText.setText("Vista frontal: mira directamente a la cámara y coloca la nariz centrada.");
+                return;
+            }
+            frontalNoseOffset = noseOffset;
+        } else {
+            double delta = noseOffset - frontalNoseOffset;
+            double magnitude = Math.abs(delta);
+            if (magnitude < minTurn) {
+                statusText.setText("Gira un poco más la cabeza; todavía parece una vista frontal.");
+                return;
+            }
+            if (magnitude > maxTurn) {
+                statusText.setText("Giro excesivo. Vuelve un poco hacia la cámara, aproximadamente 45°.");
+                return;
+            }
+            if (scanStep == 1) {
+                firstTurnDelta = delta;
+            } else if (delta * firstTurnDelta >= 0d) {
+                statusText.setText("Ahora gira hacia el lado contrario al de la captura anterior.");
+                return;
+            }
+        }
+
+        String[] names = {"front", "turnA", "turnB"};
         try {
             JSONArray points = new JSONArray();
             for (float[] point : face) {
@@ -326,9 +363,12 @@ public final class MainActivity extends ComponentActivity {
             scanStep++;
             latestFaceLandmarks = new ArrayList<>();
 
-            if (scanStep < names.length) {
-                scanButton.setText("CAPTURAR: " + (scanStep == 1 ? "GIRO IZQUIERDO" : "GIRO DERECHO"));
-                statusText.setText("Vista guardada. Ahora gira " + labels[scanStep] + " y captura.");
+            if (scanStep == 1) {
+                scanButton.setText("CAPTURAR: GIRO A UN LADO");
+                statusText.setText("Vista frontal guardada. Gira la cabeza aproximadamente 45° hacia un lado.");
+            } else if (scanStep == 2) {
+                scanButton.setText("CAPTURAR: LADO CONTRARIO");
+                statusText.setText("Primer giro validado. Ahora gira aproximadamente 45° hacia el lado contrario.");
             } else {
                 finishFacialScan();
             }
@@ -337,8 +377,22 @@ public final class MainActivity extends ComponentActivity {
         }
     }
 
+    /**
+     * Estimates yaw direction from the nose tip relative to the midpoint of the cheek
+     * contour landmarks. This is a lightweight 2D proxy, not a calibrated head-pose angle.
+     */
+    private double noseOffset(List<float[]> face) {
+        if (face == null || face.size() <= 454) return Double.NaN;
+        float[] nose = face.get(1);
+        float[] leftCheek = face.get(234);
+        float[] rightCheek = face.get(454);
+        double width = Math.abs(rightCheek[0] - leftCheek[0]);
+        if (width < 0.05d) return Double.NaN;
+        double midpoint = (leftCheek[0] + rightCheek[0]) / 2d;
+        return (nose[0] - midpoint) / width;
+    }
+
     private void finishFacialScan() throws JSONException {
-        List<float[]> face = latestFaceLandmarks;
         JSONObject measurements = new JSONObject();
         JSONArray front = scanViews.optJSONArray("front");
         if (front == null || front.length() <= 454) {
@@ -353,6 +407,8 @@ public final class MainActivity extends ComponentActivity {
         measurements.put("faceWidthNormalized", faceWidth);
         measurements.put("faceHeightNormalized", faceHeight);
         measurements.put("faceHeightWidthRatio", faceWidth > 0d ? faceHeight / faceWidth : 0d);
+        measurements.put("frontalNoseOffsetMagnitude", Math.abs(frontalNoseOffset));
+        measurements.put("turnAOffsetDeltaMagnitude", Math.abs(firstTurnDelta));
 
         JSONObject profile = new JSONObject();
         profile.put("views", scanViews);

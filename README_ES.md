@@ -22,11 +22,11 @@ La siguiente etapa de visión artificial debe localizar el pelo real de cada cej
 
 ## Próxima etapa: escaneo y perfil facial local
 
-El flujo previsto es una captura guiada con la cámara trasera: rostro frontal, giro aproximado de 45° a izquierda y derecha, y perfiles laterales opcionales. Las vistas permitirán estimar proporciones, contorno y asimetría; **no se presentará como una reconstrucción 3D exacta**.
+El flujo es una captura guiada con la cámara trasera: rostro frontal, giro aproximado de 45° hacia un lado y giro hacia el lado contrario. La app comprueba que la primera vista sea aproximadamente frontal y que las dos siguientes tengan desplazamientos opuestos de la nariz respecto al contorno de las mejillas. Es una comprobación geométrica 2D orientativa, no un cálculo calibrado de grados ni una reconstrucción 3D.
 
 Después, la cámara frontal hará el análisis de detalle de las cejas. El perfil reutilizable guardará únicamente puntos faciales normalizados y medidas derivadas en almacenamiento privado de la aplicación. No se guardarán fotos ni vídeos del escaneo. El usuario podrá eliminar el perfil desde la aplicación.
 
-La clase `FacialProfileStore` guarda y elimina el perfil derivado en el almacenamiento privado de la app. La interfaz ya incorpora un flujo inicial de tres capturas con cámara trasera (frontal, giro a izquierda y giro a derecha), calcula proporciones 2D básicas desde la vista frontal y conserva los puntos normalizados de las tres vistas. El escaneo todavía no valida automáticamente el ángulo de giro ni genera una reconstrucción 3D; el usuario debe seguir las indicaciones visuales y mantener el rostro centrado.
+La clase `FacialProfileStore` guarda y elimina el perfil derivado en el almacenamiento privado de la app. La interfaz incorpora tres capturas con cámara trasera (frontal, giro a un lado y giro al lado contrario), rechaza orientaciones claramente incompatibles y calcula proporciones 2D básicas. La validación usa una aproximación basada en landmarks; no garantiza un ángulo exacto de 45° ni genera una reconstrucción 3D.
 
 ## Tecnología fijada
 
@@ -98,7 +98,7 @@ El build descarga automáticamente el modelo oficial `face_landmarker.task` y co
 - No declara permiso de Internet.
 - El escaneo no conservará fotos ni vídeos.
 - El perfil facial persistente contendrá solo datos geométricos derivados, almacenados en preferencias privadas de la app.
-- El perfil podrá eliminarse desde la aplicación cuando la interfaz de gestión esté integrada.
+- El perfil puede eliminarse desde el botón **BORRAR PERFIL**.
 - El análisis de cámara se realiza en memoria en el dispositivo.
 
 ## Licencias y atribuciones
