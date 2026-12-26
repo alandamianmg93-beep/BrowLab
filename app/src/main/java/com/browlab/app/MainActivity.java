@@ -10,6 +10,7 @@ import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -70,6 +71,8 @@ public final class MainActivity extends ComponentActivity {
     private View screenFlashView;
     private Button detailCaptureButton;
     private boolean detailCaptureInProgress = false;
+    private float previousScreenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+    private boolean screenFlashActive = false;
     private volatile int frameWidth = 640;
     private volatile int frameHeight = 480;
     private volatile int frameRotation = 0;
@@ -242,7 +245,7 @@ public final class MainActivity extends ComponentActivity {
 
         screenFlashView = new View(this);
         screenFlashView.setBackgroundColor(Color.WHITE);
-        screenFlashView.setVisibility(View.GONE);
+        endScreenFlash();
         screenFlashView.setClickable(false);
         root.addView(screenFlashView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
@@ -524,13 +527,19 @@ public final class MainActivity extends ComponentActivity {
             statusText.setText("El flash LED no está disponible en esta cámara.");
             return;
         }
-        boolean enable = !camera.getCameraInfo().getTorchState().getValue().equals(
-                androidx.camera.core.TorchState.ON);
-        camera.getCameraControl().enableTorch(enable).addListener(() -> runOnUiThread(() -> {
-            boolean on = camera.getCameraInfo().getTorchState().getValue()
-                    == androidx.camera.core.TorchState.ON;
-            flashButton.setText(on ? "FLASH LED TRASERO: ENCENDIDO" : "FLASH LED TRASERO: APAGADO");
-            statusText.setText(on ? "Iluminación LED trasera activada." : "Iluminación LED trasera desactivada.");
+        Integer torchState = camera.getCameraInfo().getTorchState().getValue();
+        boolean enable = torchState == null || torchState != androidx.camera.core.TorchState.ON;
+        ListenableFuture<Void> torchOperation = camera.getCameraControl().enableTorch(enable);
+        torchOperation.addListener(() -> runOnUiThread(() -> {
+            try {
+                torchOperation.get();
+                Integer currentState = camera.getCameraInfo().getTorchState().getValue();
+                boolean on = currentState != null && currentState == androidx.camera.core.TorchState.ON;
+                flashButton.setText(on ? "FLASH LED TRASERO: ENCENDIDO" : "FLASH LED TRASERO: APAGADO");
+                statusText.setText(on ? "Iluminación LED trasera activada." : "Iluminación LED trasera desactivada.");
+            } catch (Exception error) {
+                statusText.setText("No se pudo cambiar el flash LED: " + error.getMessage());
+            }
         }), ContextCompat.getMainExecutor(this));
     }
 
@@ -538,6 +547,25 @@ public final class MainActivity extends ComponentActivity {
      * Captures a high-resolution front-camera frame with a brief full-screen white flash.
      * The resulting bitmap stays in memory only; it is never written to disk or uploaded.
      */
+    private void beginScreenFlash() {
+        WindowManager.LayoutParams attributes = getWindow().getAttributes();
+        previousScreenBrightness = attributes.screenBrightness;
+        attributes.screenBrightness = 1.0f;
+        getWindow().setAttributes(attributes);
+        screenFlashActive = true;
+        screenFlashView.setVisibility(View.VISIBLE);
+    }
+
+    private void endScreenFlash() {
+        screenFlashView.setVisibility(View.GONE);
+        if (screenFlashActive) {
+            WindowManager.LayoutParams attributes = getWindow().getAttributes();
+            attributes.screenBrightness = previousScreenBrightness;
+            getWindow().setAttributes(attributes);
+            screenFlashActive = false;
+        }
+    }
+
     private void captureBrowDetail() {
         if (scanMode || detailCaptureInProgress) return;
         ImageCapture capture = imageCapture;
@@ -549,7 +577,7 @@ public final class MainActivity extends ComponentActivity {
         detailCaptureInProgress = true;
         detailCaptureButton.setEnabled(false);
         statusText.setText("Preparando iluminación frontal…");
-        screenFlashView.setVisibility(View.VISIBLE);
+        beginScreenFlash();
         screenFlashView.postDelayed(() -> capture.takePicture(captureExecutor,
                 new ImageCapture.OnImageCapturedCallback() {
                     @Override
@@ -655,6 +683,7 @@ public final class MainActivity extends ComponentActivity {
 
     @Override
     protected void onDestroy() {
+        if (screenFlashActive) endScreenFlash();
         if (cameraProvider != null) cameraProvider.unbindAll();
         if (faceLandmarker != null) faceLandmarker.close();
         Bitmap capture = lastBrowCapture;
