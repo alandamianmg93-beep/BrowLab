@@ -1,0 +1,329 @@
+package com.browlab.app;
+
+import android.Manifest;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.PointF;
+import android.os.Bundle;
+import android.os.SystemClock;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.SeekBar;
+import android.widget.TextView;
+
+import androidx.activity.ComponentActivity;
+import androidx.annotation.NonNull;
+import androidx.camera.core.CameraSelector;
+import androidx.camera.core.ImageAnalysis;
+import androidx.camera.core.ImageProxy;
+import androidx.camera.core.Preview;
+import androidx.camera.lifecycle.ProcessCameraProvider;
+import androidx.camera.view.PreviewView;
+import androidx.core.content.ContextCompat;
+
+import com.google.common.util.concurrent.ListenableFuture;
+import com.google.mediapipe.framework.image.BitmapImageBuilder;
+import com.google.mediapipe.framework.image.MPImage;
+import com.google.mediapipe.tasks.core.BaseOptions;
+import com.google.mediapipe.tasks.vision.core.ImageProcessingOptions;
+import com.google.mediapipe.tasks.vision.core.RunningMode;
+import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker;
+import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult;
+import com.google.mediapipe.tasks.components.containers.NormalizedLandmark;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicLong;
+
+/** First BrowLab prototype: live face landmarks and preliminary eyebrow perimeter guides. */
+public final class MainActivity extends ComponentActivity {
+    private static final int CAMERA_PERMISSION_REQUEST = 4101;
+    private final ExecutorService cameraExecutor = Executors.newSingleThreadExecutor();
+    private final AtomicLong lastTimestamp = new AtomicLong(0L);
+
+    private PreviewView previewView;
+    private BrowOverlayView overlayView;
+    private TextView statusText;
+    private FaceLandmarker faceLandmarker;
+    private ProcessCameraProvider cameraProvider;
+    private volatile int frameWidth = 640;
+    private volatile int frameHeight = 480;
+    private volatile int frameRotation = 0;
+    private boolean showContours = true;
+    private boolean showPoints = true;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        getWindow().setStatusBarColor(Color.rgb(8, 11, 16));
+        getWindow().setNavigationBarColor(Color.rgb(8, 11, 16));
+        buildInterface();
+
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+                == PackageManager.PERMISSION_GRANTED) {
+            initializeTracking();
+        } else {
+            requestPermissions(new String[]{Manifest.permission.CAMERA}, CAMERA_PERMISSION_REQUEST);
+        }
+    }
+
+    private void buildInterface() {
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.rgb(8, 11, 16));
+
+        previewView = new PreviewView(this);
+        previewView.setScaleType(PreviewView.ScaleType.FILL_CENTER);
+        previewView.setImplementationMode(PreviewView.ImplementationMode.COMPATIBLE);
+        root.addView(previewView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        overlayView = new BrowOverlayView(this);
+        root.addView(overlayView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.VERTICAL);
+        header.setPadding(dp(18), dp(14), dp(18), dp(12));
+        header.setBackgroundColor(0xA9080B10);
+        TextView title = new TextView(this);
+        title.setText("BROWLAB");
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(21);
+        title.setLetterSpacing(0.12f);
+        title.setTypeface(null, android.graphics.Typeface.BOLD);
+        header.addView(title);
+
+        statusText = new TextView(this);
+        statusText.setText("Preparando cámara y análisis facial…");
+        statusText.setTextColor(0xFFE0E7EF);
+        statusText.setTextSize(12);
+        LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        statusParams.topMargin = dp(3);
+        header.addView(statusText, statusParams);
+        FrameLayout.LayoutParams headerParams = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP);
+        root.addView(header, headerParams);
+
+        LinearLayout controls = new LinearLayout(this);
+        controls.setOrientation(LinearLayout.VERTICAL);
+        controls.setPadding(dp(14), dp(12), dp(14), dp(12));
+        controls.setBackgroundColor(0xE60B111A);
+
+        LinearLayout buttonRow = new LinearLayout(this);
+        buttonRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button contourButton = makeButton("CONTORNO: SÍ");
+        Button pointsButton = makeButton("PUNTOS: SÍ");
+        buttonRow.addView(contourButton, new LinearLayout.LayoutParams(0, dp(44), 1f));
+        LinearLayout.LayoutParams pointParams = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        pointParams.leftMargin = dp(8);
+        buttonRow.addView(pointsButton, pointParams);
+        controls.addView(buttonRow);
+
+        contourButton.setOnClickListener(v -> {
+            showContours = !showContours;
+            contourButton.setText(showContours ? "CONTORNO: SÍ" : "CONTORNO: NO");
+            overlayView.setShowContours(showContours);
+        });
+        pointsButton.setOnClickListener(v -> {
+            showPoints = !showPoints;
+            pointsButton.setText(showPoints ? "PUNTOS: SÍ" : "PUNTOS: NO");
+            overlayView.setShowPoints(showPoints);
+        });
+
+        TextView thicknessLabel = new TextView(this);
+        thicknessLabel.setText("Grosor de las guías");
+        thicknessLabel.setTextColor(0xFFD7E0E9);
+        thicknessLabel.setTextSize(12);
+        LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        labelParams.topMargin = dp(8);
+        controls.addView(thicknessLabel, labelParams);
+        SeekBar thickness = new SeekBar(this);
+        thickness.setMax(30);
+        thickness.setProgress(8);
+        thickness.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                overlayView.setStrokeWidthDp(0.65f + (progress / 10f));
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) { }
+            @Override public void onStopTrackingTouch(SeekBar seekBar) { }
+        });
+        controls.addView(thickness, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(32)));
+
+        TextView caution = new TextView(this);
+        caution.setText("GUÍA ANATÓMICA PRELIMINAR · No depiles siguiendo estas líneas todavía.");
+        caution.setTextColor(0xFFFFD28A);
+        caution.setTextSize(11);
+        caution.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams cautionParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        cautionParams.topMargin = dp(4);
+        controls.addView(caution, cautionParams);
+
+        FrameLayout.LayoutParams controlsParams = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM);
+        root.addView(controls, controlsParams);
+        setContentView(root);
+    }
+
+    private Button makeButton(String label) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setTextSize(11);
+        button.setAllCaps(false);
+        button.setTextColor(Color.WHITE);
+        button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFF18313B));
+        return button;
+    }
+
+    private void initializeTracking() {
+        try {
+            BaseOptions baseOptions = BaseOptions.builder()
+                    .setModelAssetPath("face_landmarker.task")
+                    .build();
+
+            FaceLandmarker.FaceLandmarkerOptions options = FaceLandmarker.FaceLandmarkerOptions.builder()
+                    .setBaseOptions(baseOptions)
+                    .setRunningMode(RunningMode.LIVE_STREAM)
+                    .setNumFaces(1)
+                    .setMinFaceDetectionConfidence(0.55f)
+                    .setMinFacePresenceConfidence(0.55f)
+                    .setMinTrackingConfidence(0.55f)
+                    .setOutputFaceBlendshapes(false)
+                    .setOutputFacialTransformationMatrixes(false)
+                    .setResultListener(this::onLandmarkerResult)
+                    .setErrorListener(error -> runOnUiThread(() ->
+                            statusText.setText("Error de seguimiento: " + error.getMessage())))
+                    .build();
+
+            faceLandmarker = FaceLandmarker.createFromOptions(this, options);
+            startCamera();
+        } catch (Exception error) {
+            statusText.setText("No se pudo iniciar el modelo: " + error.getMessage());
+        }
+    }
+
+    private void onLandmarkerResult(FaceLandmarkerResult result, MPImage input) {
+        try {
+            List<List<NormalizedLandmark>> faces = result.faceLandmarks();
+            if (faces == null || faces.isEmpty()) {
+                runOnUiThread(() -> {
+                    overlayView.clearFace();
+                    statusText.setText("Centra el rostro y mira hacia la cámara");
+                });
+                return;
+            }
+
+            List<NormalizedLandmark> face = faces.get(0);
+            Map<Integer, PointF> points = new HashMap<>();
+            int[] required = {
+                    70, 63, 105, 66, 107, 55, 65, 52, 53, 46,
+                    300, 293, 334, 296, 336, 285, 295, 282, 283, 276
+            };
+            for (int index : required) {
+                if (index >= 0 && index < face.size()) {
+                    NormalizedLandmark landmark = face.get(index);
+                    points.put(index, new PointF(landmark.x(), landmark.y()));
+                }
+            }
+
+            int width = frameWidth;
+            int height = frameHeight;
+            int rotation = frameRotation;
+            runOnUiThread(() -> {
+                overlayView.setFace(points, width, height, rotation, true);
+                statusText.setText("Rostro detectado · Guías faciales en tiempo real");
+            });
+        } finally {
+            input.close();
+        }
+    }
+
+    private void startCamera() {
+        ListenableFuture<ProcessCameraProvider> cameraFuture = ProcessCameraProvider.getInstance(this);
+        cameraFuture.addListener(() -> {
+            try {
+                cameraProvider = cameraFuture.get();
+                Preview preview = new Preview.Builder().build();
+                preview.setSurfaceProvider(previewView.getSurfaceProvider());
+
+                ImageAnalysis analysis = new ImageAnalysis.Builder()
+                        .setTargetResolution(new android.util.Size(640, 480))
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .build();
+                analysis.setAnalyzer(cameraExecutor, this::analyzeFrame);
+
+                cameraProvider.unbindAll();
+                cameraProvider.bindToLifecycle(
+                        this,
+                        CameraSelector.DEFAULT_FRONT_CAMERA,
+                        preview,
+                        analysis
+                );
+            } catch (Exception error) {
+                runOnUiThread(() -> statusText.setText("No se pudo abrir la cámara: " + error.getMessage()));
+            }
+        }, ContextCompat.getMainExecutor(this));
+    }
+
+    private void analyzeFrame(@NonNull ImageProxy imageProxy) {
+        try {
+            FaceLandmarker landmarker = faceLandmarker;
+            if (landmarker == null) return;
+
+            frameWidth = imageProxy.getWidth();
+            frameHeight = imageProxy.getHeight();
+            frameRotation = imageProxy.getImageInfo().getRotationDegrees();
+
+            Bitmap bitmap = imageProxy.toBitmap();
+            MPImage mpImage = new BitmapImageBuilder(bitmap).build();
+            ImageProcessingOptions imageOptions = ImageProcessingOptions.builder()
+                    .setRotationDegrees(frameRotation)
+                    .build();
+
+            long now = SystemClock.uptimeMillis();
+            long timestamp = lastTimestamp.updateAndGet(previous -> Math.max(now, previous + 1));
+            landmarker.detectAsync(mpImage, imageOptions, timestamp);
+        } catch (Exception error) {
+            runOnUiThread(() -> statusText.setText("Analizando cámara: " + error.getMessage()));
+        } finally {
+            imageProxy.close();
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions,
+                                           @NonNull int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == CAMERA_PERMISSION_REQUEST && grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            initializeTracking();
+        } else if (requestCode == CAMERA_PERMISSION_REQUEST) {
+            statusText.setText("BrowLab necesita permiso de cámara para mostrar el espejo en vivo.");
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (cameraProvider != null) cameraProvider.unbindAll();
+        if (faceLandmarker != null) faceLandmarker.close();
+        cameraExecutor.shutdown();
+        super.onDestroy();
+    }
+
+    private int dp(float value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+}
