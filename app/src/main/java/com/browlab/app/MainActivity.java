@@ -45,6 +45,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -79,6 +80,7 @@ public final class MainActivity extends ComponentActivity {
     private boolean showContours = true;
     private boolean showPoints = true;
     private volatile List<float[]> latestFaceLandmarks = new ArrayList<>();
+    private final ArrayDeque<List<float[]>> recentLandmarkFrames = new ArrayDeque<>();
     private boolean scanMode = false;
     private int scanStep = 0;
     private double frontalNoseOffset = Double.NaN;
@@ -296,6 +298,7 @@ public final class MainActivity extends ComponentActivity {
                 runOnUiThread(() -> {
                     overlayView.clearFace();
                     latestFaceLandmarks = new ArrayList<>();
+                    synchronized (recentLandmarkFrames) { recentLandmarkFrames.clear(); }
                     statusText.setText(scanMode
                             ? "Busca tu rostro en la cámara trasera."
                             : "Centra el rostro y mira hacia la cámara");
@@ -309,6 +312,10 @@ public final class MainActivity extends ComponentActivity {
                 snapshot.add(new float[]{landmark.x(), landmark.y(), landmark.z()});
             }
             latestFaceLandmarks = snapshot;
+            synchronized (recentLandmarkFrames) {
+                recentLandmarkFrames.addLast(snapshot);
+                while (recentLandmarkFrames.size() > 8) recentLandmarkFrames.removeFirst();
+            }
             Map<Integer, PointF> points = new HashMap<>();
             int[] required = {
                     70, 63, 105, 66, 107, 55, 65, 52, 53, 46,
@@ -336,6 +343,7 @@ public final class MainActivity extends ComponentActivity {
     private void beginFacialScan() {
         scanMode = true;
         scanStep = 0;
+        synchronized (recentLandmarkFrames) { recentLandmarkFrames.clear(); }
         frontalNoseOffset = Double.NaN;
         firstTurnDelta = Double.NaN;
         scanViews = new JSONObject();
@@ -347,9 +355,9 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void captureScanView() {
-        List<float[]> face = latestFaceLandmarks;
+        List<float[]> face = stableLandmarkSnapshot();
         if (face == null || face.size() < 455) {
-            statusText.setText("No detecto el rostro con claridad. Centra la cara e inténtalo de nuevo.");
+            statusText.setText("Estoy analizando el vídeo en vivo. Mantén la cabeza quieta un instante y vuelve a capturar.");
             return;
         }
 
@@ -399,6 +407,7 @@ public final class MainActivity extends ComponentActivity {
             scanViews.put(names[scanStep], points);
             scanStep++;
             latestFaceLandmarks = new ArrayList<>();
+            synchronized (recentLandmarkFrames) { recentLandmarkFrames.clear(); }
 
             if (scanStep == 1) {
                 scanButton.setText("CAPTURAR: GIRO A UN LADO");
@@ -412,6 +421,54 @@ public final class MainActivity extends ComponentActivity {
         } catch (JSONException exception) {
             statusText.setText("No se pudo preparar el perfil facial: " + exception.getMessage());
         }
+    }
+
+    /**
+     * Builds one scan sample from recent live-video frames. A low temporal variance
+     * rejects frames captured while the user is still turning or the tracker is jittering.
+     */
+    private List<float[]> stableLandmarkSnapshot() {
+        List<List<float[]>> frames;
+        synchronized (recentLandmarkFrames) {
+            if (recentLandmarkFrames.size() < 5) return null;
+            frames = new ArrayList<>(recentLandmarkFrames);
+        }
+        int pointCount = frames.get(frames.size() - 1).size();
+        if (pointCount < 455) return null;
+
+        double meanOffset = 0d;
+        for (List<float[]> frame : frames) {
+            if (frame.size() != pointCount) return null;
+            double offset = noseOffset(frame);
+            if (!Double.isFinite(offset)) return null;
+            meanOffset += offset;
+        }
+        meanOffset /= frames.size();
+
+        double variance = 0d;
+        for (List<float[]> frame : frames) {
+            double delta = noseOffset(frame) - meanOffset;
+            variance += delta * delta;
+        }
+        double standardDeviation = Math.sqrt(variance / frames.size());
+        if (standardDeviation > 0.025d) return null;
+
+        List<float[]> averaged = new ArrayList<>(pointCount);
+        for (int pointIndex = 0; pointIndex < pointCount; pointIndex++) {
+            double x = 0d, y = 0d, z = 0d;
+            for (List<float[]> frame : frames) {
+                float[] point = frame.get(pointIndex);
+                x += point[0];
+                y += point[1];
+                z += point[2];
+            }
+            averaged.add(new float[]{
+                    (float) (x / frames.size()),
+                    (float) (y / frames.size()),
+                    (float) (z / frames.size())
+            });
+        }
+        return averaged;
     }
 
     /**
