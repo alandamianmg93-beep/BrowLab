@@ -161,6 +161,7 @@ public final class MainActivity extends ComponentActivity {
         controls.addView(scanRow);
 
         detailCaptureButton = makeButton("CAPTURAR DETALLE DE CEJAS · FLASH");
+        detailCaptureButton.setEnabled(false);
         LinearLayout.LayoutParams detailParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(44));
         detailParams.topMargin = dp(8);
@@ -438,7 +439,7 @@ public final class MainActivity extends ComponentActivity {
         boolean saved = FacialProfileStore.save(this, profile);
         scanMode = false;
         scanButton.setText("ESCANEAR PERFIL");
-        detailCaptureButton.setEnabled(true);
+        detailCaptureButton.setEnabled(false);
         startCamera(CameraSelector.DEFAULT_FRONT_CAMERA);
         statusText.setText(saved
                 ? "Perfil geométrico guardado en este teléfono. Las imágenes no se almacenaron."
@@ -477,6 +478,9 @@ public final class MainActivity extends ComponentActivity {
                         analysis,
                         stillCapture
                 );
+                if (selector == CameraSelector.DEFAULT_FRONT_CAMERA && !scanMode) {
+                    runOnUiThread(() -> detailCaptureButton.setEnabled(true));
+                }
             } catch (Exception error) {
                 runOnUiThread(() -> statusText.setText("No se pudo abrir la cámara: " + error.getMessage()));
             }
