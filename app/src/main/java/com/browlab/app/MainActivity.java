@@ -35,6 +35,10 @@ import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker;
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult;
 import com.google.mediapipe.tasks.components.containers.NormalizedLandmark;
 
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -59,6 +63,11 @@ public final class MainActivity extends ComponentActivity {
     private volatile int frameRotation = 0;
     private boolean showContours = true;
     private boolean showPoints = true;
+    private volatile List<float[]> latestFaceLandmarks = new ArrayList<>();
+    private boolean scanMode = false;
+    private int scanStep = 0;
+    private JSONObject scanViews = new JSONObject();
+    private Button scanButton;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -128,6 +137,32 @@ public final class MainActivity extends ComponentActivity {
         pointParams.leftMargin = dp(8);
         buttonRow.addView(pointsButton, pointParams);
         controls.addView(buttonRow);
+
+        LinearLayout scanRow = new LinearLayout(this);
+        scanRow.setOrientation(LinearLayout.HORIZONTAL);
+        scanButton = makeButton("ESCANEAR PERFIL");
+        Button deleteProfileButton = makeButton("BORRAR PERFIL");
+        LinearLayout.LayoutParams scanParams = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        scanParams.topMargin = dp(8);
+        scanRow.addView(scanButton, scanParams);
+        LinearLayout.LayoutParams deleteParams = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        deleteParams.leftMargin = dp(8);
+        deleteParams.topMargin = dp(8);
+        scanRow.addView(deleteProfileButton, deleteParams);
+        controls.addView(scanRow);
+
+        scanButton.setOnClickListener(v -> {
+            if (!scanMode) {
+                beginFacialScan();
+            } else {
+                captureScanView();
+            }
+        });
+        deleteProfileButton.setOnClickListener(v -> {
+            boolean deleted = FacialProfileStore.delete(this);
+            statusText.setText(deleted ? "Perfil facial eliminado del teléfono."
+                    : "No se pudo eliminar el perfil facial.");
+        });
 
         contourButton.setOnClickListener(v -> {
             showContours = !showContours;
@@ -209,7 +244,7 @@ public final class MainActivity extends ComponentActivity {
                     .build();
 
             faceLandmarker = FaceLandmarker.createFromOptions(this, options);
-            startCamera();
+            startCamera(CameraSelector.DEFAULT_FRONT_CAMERA);
         } catch (Exception error) {
             statusText.setText("No se pudo iniciar el modelo: " + error.getMessage());
         }
@@ -221,12 +256,20 @@ public final class MainActivity extends ComponentActivity {
             if (faces == null || faces.isEmpty()) {
                 runOnUiThread(() -> {
                     overlayView.clearFace();
-                    statusText.setText("Centra el rostro y mira hacia la cámara");
+                    latestFaceLandmarks = new ArrayList<>();
+                    statusText.setText(scanMode
+                            ? "Busca tu rostro en la cámara trasera."
+                            : "Centra el rostro y mira hacia la cámara");
                 });
                 return;
             }
 
             List<NormalizedLandmark> face = faces.get(0);
+            List<float[]> snapshot = new ArrayList<>(face.size());
+            for (NormalizedLandmark landmark : face) {
+                snapshot.add(new float[]{landmark.x(), landmark.y(), landmark.z()});
+            }
+            latestFaceLandmarks = snapshot;
             Map<Integer, PointF> points = new HashMap<>();
             int[] required = {
                     70, 63, 105, 66, 107, 55, 65, 52, 53, 46,
@@ -251,7 +294,83 @@ public final class MainActivity extends ComponentActivity {
         }
     }
 
-    private void startCamera() {
+    private void beginFacialScan() {
+        scanMode = true;
+        scanStep = 0;
+        scanViews = new JSONObject();
+        latestFaceLandmarks = new ArrayList<>();
+        scanButton.setText("CAPTURAR: ROSTRO FRONTAL");
+        statusText.setText("Escaneo 1/3 · Usa la cámara trasera y mira de frente.");
+        startCamera(CameraSelector.DEFAULT_BACK_CAMERA);
+    }
+
+    private void captureScanView() {
+        List<float[]> face = latestFaceLandmarks;
+        if (face == null || face.size() < 400) {
+            statusText.setText("No detecto el rostro con claridad. Centra la cara e inténtalo de nuevo.");
+            return;
+        }
+        String[] names = {"front", "left45", "right45"};
+        String[] labels = {"frontal", "giro de 45° a tu izquierda", "giro de 45° a tu derecha"};
+        try {
+            JSONArray points = new JSONArray();
+            for (float[] point : face) {
+                JSONArray xyz = new JSONArray();
+                xyz.put(point[0]);
+                xyz.put(point[1]);
+                xyz.put(point[2]);
+                points.put(xyz);
+            }
+            scanViews.put(names[scanStep], points);
+            scanStep++;
+            latestFaceLandmarks = new ArrayList<>();
+
+            if (scanStep < names.length) {
+                scanButton.setText("CAPTURAR: " + (scanStep == 1 ? "GIRO IZQUIERDO" : "GIRO DERECHO"));
+                statusText.setText("Vista guardada. Ahora gira " + labels[scanStep] + " y captura.");
+            } else {
+                finishFacialScan();
+            }
+        } catch (JSONException exception) {
+            statusText.setText("No se pudo preparar el perfil facial: " + exception.getMessage());
+        }
+    }
+
+    private void finishFacialScan() throws JSONException {
+        List<float[]> face = latestFaceLandmarks;
+        JSONObject measurements = new JSONObject();
+        JSONArray front = scanViews.optJSONArray("front");
+        if (front == null || front.length() <= 454) {
+            statusText.setText("Escaneo incompleto. Repite las capturas.");
+            scanMode = false;
+            scanButton.setText("ESCANEAR PERFIL");
+            startCamera(CameraSelector.DEFAULT_FRONT_CAMERA);
+            return;
+        }
+        double faceWidth = distance2d(front.getJSONArray(234), front.getJSONArray(454));
+        double faceHeight = distance2d(front.getJSONArray(10), front.getJSONArray(152));
+        measurements.put("faceWidthNormalized", faceWidth);
+        measurements.put("faceHeightNormalized", faceHeight);
+        measurements.put("faceHeightWidthRatio", faceWidth > 0d ? faceHeight / faceWidth : 0d);
+
+        JSONObject profile = new JSONObject();
+        profile.put("views", scanViews);
+        profile.put("measurements", measurements);
+        boolean saved = FacialProfileStore.save(this, profile);
+        scanMode = false;
+        scanButton.setText("ESCANEAR PERFIL");
+        startCamera(CameraSelector.DEFAULT_FRONT_CAMERA);
+        statusText.setText(saved
+                ? "Perfil geométrico guardado en este teléfono. Las imágenes no se almacenaron."
+                : "No se pudo guardar el perfil. Repite el escaneo con el rostro bien iluminado.");
+    }
+
+    private double distance2d(JSONArray first, JSONArray second) throws JSONException {
+        return Math.hypot(first.getDouble(0) - second.getDouble(0),
+                first.getDouble(1) - second.getDouble(1));
+    }
+
+    private void startCamera(CameraSelector selector) {
         ListenableFuture<ProcessCameraProvider> cameraFuture = ProcessCameraProvider.getInstance(this);
         cameraFuture.addListener(() -> {
             try {
@@ -268,7 +387,7 @@ public final class MainActivity extends ComponentActivity {
                 cameraProvider.unbindAll();
                 cameraProvider.bindToLifecycle(
                         this,
-                        CameraSelector.DEFAULT_FRONT_CAMERA,
+                        selector,
                         preview,
                         analysis
                 );
