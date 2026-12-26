@@ -53,6 +53,7 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class MainActivity extends ComponentActivity {
     private static final int CAMERA_PERMISSION_REQUEST = 4101;
     private final ExecutorService cameraExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService captureExecutor = Executors.newSingleThreadExecutor();
     private final AtomicLong lastTimestamp = new AtomicLong(0L);
 
     private PreviewView previewView;
@@ -503,7 +504,7 @@ public final class MainActivity extends ComponentActivity {
         detailCaptureButton.setEnabled(false);
         statusText.setText("Preparando iluminación frontal…");
         screenFlashView.setVisibility(View.VISIBLE);
-        screenFlashView.postDelayed(() -> capture.takePicture(cameraExecutor,
+        screenFlashView.postDelayed(() -> capture.takePicture(captureExecutor,
                 new ImageCapture.OnImageCapturedCallback() {
                     @Override
                     public void onCaptureSuccess(@NonNull ImageProxy image) {
@@ -613,6 +614,7 @@ public final class MainActivity extends ComponentActivity {
         Bitmap capture = lastBrowCapture;
         if (capture != null && !capture.isRecycled()) capture.recycle();
         cameraExecutor.shutdown();
+        captureExecutor.shutdown();
         super.onDestroy();
     }
 
