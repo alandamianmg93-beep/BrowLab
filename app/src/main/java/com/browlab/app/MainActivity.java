@@ -393,7 +393,6 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void finishFacialScan() throws JSONException {
-        List<float[]> face = latestFaceLandmarks;
         JSONObject measurements = new JSONObject();
         JSONArray front = scanViews.optJSONArray("front");
         if (front == null || front.length() <= 454) {
@@ -408,8 +407,8 @@ public final class MainActivity extends ComponentActivity {
         measurements.put("faceWidthNormalized", faceWidth);
         measurements.put("faceHeightNormalized", faceHeight);
         measurements.put("faceHeightWidthRatio", faceWidth > 0d ? faceHeight / faceWidth : 0d);
-        measurements.put("frontalNoseOffset", frontalNoseOffset);
-        measurements.put("turnAOffsetDelta", firstTurnDelta);
+        measurements.put("frontalNoseOffsetMagnitude", Math.abs(frontalNoseOffset));
+        measurements.put("turnAOffsetDeltaMagnitude", Math.abs(firstTurnDelta));
 
         JSONObject profile = new JSONObject();
         profile.put("views", scanViews);
