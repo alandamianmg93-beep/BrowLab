@@ -286,7 +286,7 @@ public final class MainActivity extends ComponentActivity {
             int height = frameHeight;
             int rotation = frameRotation;
             runOnUiThread(() -> {
-                overlayView.setFace(points, width, height, rotation, true);
+                overlayView.setFace(points, width, height, rotation, !scanMode);
                 statusText.setText("Rostro detectado · Guías faciales en tiempo real");
             });
         } finally {
