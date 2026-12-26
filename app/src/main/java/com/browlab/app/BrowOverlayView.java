@@ -27,6 +27,7 @@ public final class BrowOverlayView extends View {
     private int imageHeight = 480;
     private int rotationDegrees = 0;
     private boolean mirrored = true;
+    private boolean coordinatesMappedToView = false;
     private boolean showContours = true;
     private boolean showPoints = true;
     private float strokeWidthDp = 1.45f;
@@ -63,11 +64,20 @@ public final class BrowOverlayView extends View {
         imageHeight = height;
         rotationDegrees = rotation;
         mirrored = isMirrored;
+        coordinatesMappedToView = false;
+        invalidate();
+    }
+
+    /** Receives points already transformed by CameraX into PreviewView pixel coordinates. */
+    public void setFaceMappedToPreview(Map<Integer, PointF> points) {
+        landmarks = new HashMap<>(points);
+        coordinatesMappedToView = true;
         invalidate();
     }
 
     public void clearFace() {
         landmarks.clear();
+        coordinatesMappedToView = false;
         invalidate();
     }
 
@@ -118,6 +128,7 @@ public final class BrowOverlayView extends View {
     }
 
     private PointF mapPoint(PointF point) {
+        if (coordinatesMappedToView) return new PointF(point.x, point.y);
         boolean quarterTurn = rotationDegrees == 90 || rotationDegrees == 270;
         float orientedWidth = quarterTurn ? imageHeight : imageWidth;
         float orientedHeight = quarterTurn ? imageWidth : imageHeight;
