@@ -7,6 +7,8 @@ BrowLab es un proyecto Android de cámara-espejo y análisis facial local. La pr
 - Cámara frontal como espejo, sin grabar ni guardar fotos.
 - Seguimiento facial local con MediaPipe Face Landmarker.
 - Dibujo superpuesto de los perímetros faciales aproximados de ambas cejas.
+- Escaneo guiado inicial de tres vistas con cámara trasera y almacenamiento local de puntos faciales derivados.
+- Opción para eliminar el perfil facial guardado desde la pantalla principal.
 - Líneas ajustables y puntos de referencia activables/desactivables.
 - Analizador CameraX con `STRATEGY_KEEP_ONLY_LATEST` para evitar acumular fotogramas atrasados.
 - Modelo facial descargado durante la compilación y verificado por SHA-256.
@@ -24,7 +26,7 @@ El flujo previsto es una captura guiada con la cámara trasera: rostro frontal, 
 
 Después, la cámara frontal hará el análisis de detalle de las cejas. El perfil reutilizable guardará únicamente puntos faciales normalizados y medidas derivadas en almacenamiento privado de la aplicación. No se guardarán fotos ni vídeos del escaneo. El usuario podrá eliminar el perfil desde la aplicación.
 
-La clase `FacialProfileStore` incorpora la base de almacenamiento local y borrado del perfil derivado. La interfaz del escáner, la captura multivista y el cálculo de medidas aún están pendientes de integración.
+La clase `FacialProfileStore` guarda y elimina el perfil derivado en el almacenamiento privado de la app. La interfaz ya incorpora un flujo inicial de tres capturas con cámara trasera (frontal, giro a izquierda y giro a derecha), calcula proporciones 2D básicas desde la vista frontal y conserva los puntos normalizados de las tres vistas. El escaneo todavía no valida automáticamente el ángulo de giro ni genera una reconstrucción 3D; el usuario debe seguir las indicaciones visuales y mantener el rostro centrado.
 
 ## Tecnología fijada
 
