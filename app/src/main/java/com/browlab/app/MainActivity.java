@@ -18,6 +18,7 @@ import android.widget.TextView;
 
 import androidx.activity.ComponentActivity;
 import androidx.annotation.NonNull;
+import androidx.camera.core.Camera;
 import androidx.camera.core.CameraSelector;
 import androidx.camera.core.ImageAnalysis;
 import androidx.camera.core.ImageCapture;
@@ -63,6 +64,8 @@ public final class MainActivity extends ComponentActivity {
     private FaceLandmarker faceLandmarker;
     private ProcessCameraProvider cameraProvider;
     private ImageCapture imageCapture;
+    private Camera activeCamera;
+    private Button flashButton;
     private volatile Bitmap lastBrowCapture;
     private View screenFlashView;
     private Button detailCaptureButton;
@@ -169,6 +172,13 @@ public final class MainActivity extends ComponentActivity {
         detailParams.topMargin = dp(8);
         controls.addView(detailCaptureButton, detailParams);
         detailCaptureButton.setOnClickListener(v -> captureBrowDetail());
+
+        flashButton = makeButton("FLASH TRASERO: APAGADO");
+        LinearLayout.LayoutParams flashParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(42));
+        flashParams.topMargin = dp(6);
+        controls.addView(flashButton, flashParams);
+        flashButton.setOnClickListener(v -> toggleRearTorch());
 
         scanButton.setOnClickListener(v -> {
             if (!scanMode) {
@@ -458,7 +468,13 @@ public final class MainActivity extends ComponentActivity {
         cameraFuture.addListener(() -> {
             try {
                 cameraProvider = cameraFuture.get();
-                Preview preview = new Preview.Builder().build();
+                Preview.Builder previewBuilder = new Preview.Builder();
+                boolean stabilizationSupported = Preview.getPreviewCapabilities(
+                        cameraProvider.getCameraInfo(selector)).isStabilizationSupported();
+                if (stabilizationSupported) {
+                    previewBuilder.setPreviewStabilizationEnabled(true);
+                }
+                Preview preview = previewBuilder.build();
                 preview.setSurfaceProvider(previewView.getSurfaceProvider());
 
                 ImageCapture stillCapture = new ImageCapture.Builder()
@@ -473,13 +489,26 @@ public final class MainActivity extends ComponentActivity {
                 analysis.setAnalyzer(cameraExecutor, this::analyzeFrame);
 
                 cameraProvider.unbindAll();
-                cameraProvider.bindToLifecycle(
+                activeCamera = cameraProvider.bindToLifecycle(
                         this,
                         selector,
                         preview,
                         analysis,
                         stillCapture
                 );
+                runOnUiThread(() -> {
+                    if (selector == CameraSelector.DEFAULT_BACK_CAMERA
+                            && activeCamera.getCameraInfo().hasFlashUnit()) {
+                        flashButton.setText("FLASH LED TRASERO: APAGADO");
+                        flashButton.setEnabled(true);
+                    } else if (selector == CameraSelector.DEFAULT_FRONT_CAMERA) {
+                        flashButton.setText("FLASH FRONTAL: PANTALLA");
+                        flashButton.setEnabled(false);
+                    } else {
+                        flashButton.setText("FLASH NO DISPONIBLE");
+                        flashButton.setEnabled(false);
+                    }
+                });
                 if (selector == CameraSelector.DEFAULT_FRONT_CAMERA && !scanMode) {
                     runOnUiThread(() -> detailCaptureButton.setEnabled(true));
                 }
@@ -487,6 +516,22 @@ public final class MainActivity extends ComponentActivity {
                 runOnUiThread(() -> statusText.setText("No se pudo abrir la cámara: " + error.getMessage()));
             }
         }, ContextCompat.getMainExecutor(this));
+    }
+
+    private void toggleRearTorch() {
+        Camera camera = activeCamera;
+        if (camera == null || !camera.getCameraInfo().hasFlashUnit()) {
+            statusText.setText("El flash LED no está disponible en esta cámara.");
+            return;
+        }
+        boolean enable = !camera.getCameraInfo().getTorchState().getValue().equals(
+                androidx.camera.core.TorchState.ON);
+        camera.getCameraControl().enableTorch(enable).addListener(() -> runOnUiThread(() -> {
+            boolean on = camera.getCameraInfo().getTorchState().getValue()
+                    == androidx.camera.core.TorchState.ON;
+            flashButton.setText(on ? "FLASH LED TRASERO: ENCENDIDO" : "FLASH LED TRASERO: APAGADO");
+            statusText.setText(on ? "Iluminación LED trasera activada." : "Iluminación LED trasera desactivada.");
+        }), ContextCompat.getMainExecutor(this));
     }
 
     /**
