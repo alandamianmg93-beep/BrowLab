@@ -84,6 +84,7 @@ public final class MainActivity extends ComponentActivity {
     private volatile int frameHeight = 480;
     private volatile int frameRotation = 0;
     private volatile Matrix analysisToPreviewMatrix;
+    private volatile OutputTransform previewOutputTransform;
     private boolean showContours = true;
     private boolean showPoints = true;
     private volatile List<float[]> latestFaceLandmarks = new ArrayList<>();
@@ -117,6 +118,19 @@ public final class MainActivity extends ComponentActivity {
         previewView = new PreviewView(this);
         previewView.setScaleType(PreviewView.ScaleType.FILL_CENTER);
         previewView.setImplementationMode(PreviewView.ImplementationMode.COMPATIBLE);
+        previewView.getPreviewStreamState().observe(this, state -> {
+            if (state == PreviewView.StreamState.STREAMING) {
+                previewOutputTransform = previewView.getOutputTransform();
+            } else {
+                previewOutputTransform = null;
+            }
+        });
+        previewView.addOnLayoutChangeListener((view, left, top, right, bottom,
+                                               oldLeft, oldTop, oldRight, oldBottom) -> {
+            if (previewView.getPreviewStreamState().getValue() == PreviewView.StreamState.STREAMING) {
+                previewOutputTransform = previewView.getOutputTransform();
+            }
+        });
         root.addView(previewView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
@@ -727,7 +741,7 @@ public final class MainActivity extends ComponentActivity {
                 transformFactory.setUsingCropRect(true);
                 transformFactory.setUsingRotationDegrees(true);
                 OutputTransform sourceTransform = transformFactory.getOutputTransform(imageProxy);
-                OutputTransform targetTransform = previewView.getOutputTransform();
+                OutputTransform targetTransform = previewOutputTransform;
                 if (targetTransform != null) {
                     Matrix mapping = new Matrix();
                     new CoordinateTransform(sourceTransform, targetTransform).transform(mapping);
