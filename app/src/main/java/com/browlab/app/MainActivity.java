@@ -85,6 +85,8 @@ public final class MainActivity extends ComponentActivity {
     private boolean screenFlashActive = false;
     private volatile int frameWidth = 640;
     private volatile int frameHeight = 480;
+    private volatile int frameRawWidth = 640;
+    private volatile int frameRawHeight = 480;
     private volatile int frameRotation = 0;
     private volatile Matrix analysisToPreviewMatrix;
     private volatile OutputTransform previewOutputTransform;
@@ -343,6 +345,9 @@ public final class MainActivity extends ComponentActivity {
             Map<Integer, PointF> points = new HashMap<>();
             int width = frameWidth;
             int height = frameHeight;
+            int rawWidth = frameRawWidth;
+            int rawHeight = frameRawHeight;
+            int rotationDegrees = frameRotation;
             Matrix transform = analysisToPreviewMatrix;
             if (transform != null) transform = new Matrix(transform);
             int[] required = {
@@ -352,10 +357,21 @@ public final class MainActivity extends ComponentActivity {
             for (int index : required) {
                 if (index >= 0 && index < face.size()) {
                     NormalizedLandmark landmark = face.get(index);
-                    float[] coordinate = {
-                            landmark.x() * width,
-                            landmark.y() * height
-                    };
+                    float normalizedX = landmark.x();
+                    float normalizedY = landmark.y();
+                    float rawX = normalizedX;
+                    float rawY = normalizedY;
+                    if (rotationDegrees == 90) {
+                        rawX = normalizedY;
+                        rawY = 1f - normalizedX;
+                    } else if (rotationDegrees == 180) {
+                        rawX = 1f - normalizedX;
+                        rawY = 1f - normalizedY;
+                    } else if (rotationDegrees == 270) {
+                        rawX = 1f - normalizedY;
+                        rawY = normalizedX;
+                    }
+                    float[] coordinate = {rawX * rawWidth, rawY * rawHeight};
                     if (transform != null) transform.mapPoints(coordinate);
                     points.put(index, new PointF(coordinate[0], coordinate[1]));
                 }
@@ -771,7 +787,9 @@ public final class MainActivity extends ComponentActivity {
             // in the same orientation as PreviewView and avoids applying rotation twice.
             frameWidth = uprightBitmap.getWidth();
             frameHeight = uprightBitmap.getHeight();
-            frameRotation = 0;
+            frameRawWidth = imageProxy.getWidth();
+            frameRawHeight = imageProxy.getHeight();
+            frameRotation = rotation;
             MPImage mpImage = new BitmapImageBuilder(uprightBitmap).build();
             ImageProcessingOptions imageOptions = ImageProcessingOptions.builder().build();
 
