@@ -324,6 +324,10 @@ public final class MainActivity extends ComponentActivity {
                 while (recentLandmarkFrames.size() > 8) recentLandmarkFrames.removeFirst();
             }
             Map<Integer, PointF> points = new HashMap<>();
+            int width = frameWidth;
+            int height = frameHeight;
+            Matrix transform = analysisToPreviewMatrix;
+            if (transform != null) transform = new Matrix(transform);
             int[] required = {
                     70, 63, 105, 66, 107, 55, 65, 52, 53, 46,
                     300, 293, 334, 296, 336, 285, 295, 282, 283, 276
@@ -335,15 +339,11 @@ public final class MainActivity extends ComponentActivity {
                             landmark.x() * width,
                             landmark.y() * height
                     };
-                    Matrix transform = analysisToPreviewMatrix;
                     if (transform != null) transform.mapPoints(coordinate);
                     points.put(index, new PointF(coordinate[0], coordinate[1]));
                 }
             }
 
-            int width = frameWidth;
-            int height = frameHeight;
-            int rotation = frameRotation;
             runOnUiThread(() -> {
                 overlayView.setFaceMappedToPreview(points);
                 if (!scanMode) statusText.setText("Rostro detectado · Guías faciales en tiempo real");
