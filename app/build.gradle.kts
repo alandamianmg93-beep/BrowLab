@@ -80,6 +80,8 @@ tasks.named("preBuild").configure {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
+
     val cameraX = "1.6.2"
     implementation("androidx.activity:activity:1.10.1")
     implementation("androidx.core:core:1.16.0")
