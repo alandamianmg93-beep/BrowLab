@@ -259,7 +259,7 @@ public final class CaptureIntakeActivity extends ComponentActivity {
             persistSession();
             refreshUi();
         } catch (Exception error) {
-            Toast.makeText(this, "No se pudo importar la imagen:  + error.getMessage(),
+            Toast.makeText(this, "No se pudo importar la imagen: " + error.getMessage(),
                     Toast.LENGTH_LONG).show();
         }
     }
