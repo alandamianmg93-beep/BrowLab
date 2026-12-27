@@ -258,6 +258,10 @@ public final class CaptureIntakeActivity extends ComponentActivity {
             String durationValue = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
             long durationMs = durationValue == null ? 0L : Long.parseLong(durationValue);
             if (durationMs <= 0L) throw new IllegalStateException("El vídeo no tiene duración válida.");
+            if (durationMs > 10_000L) {
+                throw new IllegalStateException(
+                        "El vídeo debe durar 10 segundos o menos. Recorta el clip y vuelve a importarlo.");
+            }
             long sampleCount = 12L;
             for (int i = 0; i < sampleCount; i++) {
                 long timeMs = Math.min(durationMs - 1, (durationMs * (i + 1)) / (sampleCount + 1));
@@ -353,8 +357,8 @@ public final class CaptureIntakeActivity extends ComponentActivity {
 
     /** Basic visual indicators only; they never decide whether a face view is acceptable. */
     private String assessBitmap(Bitmap bitmap) {
-        int sampleWidth = Math.min(128, bitmap.getWidth());
-        int sampleHeight = Math.min(128, bitmap.getHeight());
+        int sampleWidth = Math.max(3, Math.min(128, bitmap.getWidth()));
+        int sampleHeight = Math.max(3, Math.min(128, bitmap.getHeight()));
         int[] pixels = new int[sampleWidth * sampleHeight];
         for (int y = 0; y < sampleHeight; y++) {
             int sourceY = Math.min(bitmap.getHeight() - 1,
