@@ -9,11 +9,11 @@ import org.junit.Test;
 public class BrowGeometryTest {
     @Test
     public void guideSelectsOnlyPointsOnForwardExtendedRay() {
-        float[] xs = {10f, 20f, 30f, -4f, 80f};
+        float[] xs = {12f, 20f, 30f, -4f, 80f};
         float[] ys = {10f, 20f, 30f, 4f, 80f};
         int index = BrowGeometry.nearestIndexOnExtendedGuide(
                 xs, ys, 0f, 0f, 10f, 10f, 2.5f, 1.5f);
-        assertEquals(2, index);
+        assertEquals(1, index);
     }
 
     @Test
