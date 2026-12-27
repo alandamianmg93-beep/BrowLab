@@ -5,6 +5,9 @@ import java.util.Collections;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+import java.util.EnumSet;
 
 /**
  * Local, non-destructive intake model shared by camera, gallery and video sources.
@@ -128,6 +131,110 @@ public final class CaptureSession {
         int count = 0;
         for (ImageEntry entry : entries.values()) if (entry.state == State.ACCEPTED) count++;
         return count;
+    }
+
+    private static final String SNAPSHOT_HEADER = "BROWLAB_CAPTURE_SESSION_V1";
+
+    /**
+     * Encodes the three selected views and their explicit review states.
+     * URI strings and notes are Base64 URL encoded so delimiters cannot corrupt
+     * the snapshot. Temporary, unselected video candidates are intentionally omitted.
+     */
+    public synchronized String toSnapshot() {
+        StringBuilder output = new StringBuilder(SNAPSHOT_HEADER).append('\\n');
+        for (View view : View.values()) {
+            ImageEntry entry = entries.get(view);
+            if (entry == null) {
+                output.append("EMPTY\\t").append(view.name()).append('\\n');
+                continue;
+            }
+            output.append("ENTRY\\t")
+                    .append(view.name()).append('\\t')
+                    .append(entry.source.name()).append('\\t')
+                    .append(entry.state.name()).append('\\t')
+                    .append(Float.toString(entry.qualityScore)).append('\\t')
+                    .append(entry.qualityAssessed).append('\\t')
+                    .append(encodeSnapshotField(entry.uri)).append('\\t')
+                    .append(encodeSnapshotField(entry.qualityNote)).append('\\n');
+        }
+        return output.toString();
+    }
+
+    /**
+     * Restores a complete snapshot atomically. An invalid snapshot leaves the
+     * current session untouched; every view must be represented exactly once.
+     */
+    public synchronized void restoreSnapshot(String snapshot) {
+        if (snapshot == null) throw new IllegalArgumentException("Snapshot is null.");
+        String[] lines = snapshot.split("\\n", -1);
+        if (lines.length < 4 || !SNAPSHOT_HEADER.equals(lines[0])) {
+            throw new IllegalArgumentException("Unsupported capture session snapshot.");
+        }
+
+        Map<View, ImageEntry> restored = new EnumMap<>(View.class);
+        EnumSet<View> seen = EnumSet.noneOf(View.class);
+        for (int lineIndex = 1; lineIndex < lines.length; lineIndex++) {
+            String line = lines[lineIndex];
+            if (line.isEmpty() && lineIndex == lines.length - 1) continue;
+            String[] fields = line.split("\\t", -1);
+            if (fields.length < 2) {
+                throw new IllegalArgumentException("Malformed capture session entry.");
+            }
+            View view;
+            try {
+                view = View.valueOf(fields[1]);
+            } catch (Exception error) {
+                throw new IllegalArgumentException("Unknown capture view.", error);
+            }
+            if (!seen.add(view)) throw new IllegalArgumentException("Duplicate capture view.");
+
+            if ("EMPTY".equals(fields[0])) {
+                if (fields.length != 2) throw new IllegalArgumentException("Malformed empty view entry.");
+                continue;
+            }
+            if (!"ENTRY".equals(fields[0]) || fields.length != 8) {
+                throw new IllegalArgumentException("Malformed capture view entry.");
+            }
+
+            try {
+                Source source = Source.valueOf(fields[2]);
+                State state = State.valueOf(fields[3]);
+                float score = Float.parseFloat(fields[4]);
+                boolean assessed = Boolean.parseBoolean(fields[5]);
+                String uri = decodeSnapshotField(fields[6]);
+                String note = decodeSnapshotField(fields[7]);
+                if (state == State.EMPTY || !Float.isFinite(score) || uri.trim().isEmpty()
+                        || (assessed && (score < 0f || score > 1f))
+                        || (!assessed && score != -1f)) {
+                    throw new IllegalArgumentException("Invalid capture state or quality metadata.");
+                }
+                restored.put(view, new ImageEntry(uri, source, score, assessed, state, note));
+            } catch (IllegalArgumentException error) {
+                throw new IllegalArgumentException("Invalid saved view " + view + ": "
+                        + error.getMessage(), error);
+            }
+        }
+
+        if (seen.size() != View.values().length) {
+            throw new IllegalArgumentException("Snapshot must contain all three capture views.");
+        }
+        entries.clear();
+        entries.putAll(restored);
+        for (List<VideoCandidate> candidates : videoCandidates.values()) candidates.clear();
+    }
+
+    private static String encodeSnapshotField(String value) {
+        return Base64.getUrlEncoder().withoutPadding()
+                .encodeToString((value == null ? "" : value).getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String decodeSnapshotField(String value) {
+        try {
+            byte[] decoded = Base64.getUrlDecoder().decode(value);
+            return new String(decoded, StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException error) {
+            throw new IllegalArgumentException("Invalid encoded session field.", error);
+        }
     }
 
     public synchronized void addVideoCandidate(VideoCandidate candidate) {
