@@ -32,10 +32,13 @@ public final class BrowOverlayView extends View {
     private final Paint pointBorder = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint anchorPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint visagismPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    // Keep detector observations separate from user-edited design positions.
+    private Map<Integer, PointF> observedLandmarks = new HashMap<>();
     private Map<Integer, PointF> landmarks = new HashMap<>();
     private final Map<Integer, PointF> adjustmentOffsets = new HashMap<>();
     private boolean showContours = true, showPoints = true, mirrored = true;
-    private float strokeWidthDp = 2.4f, symmetryAxisX = Float.NaN;
+    private boolean pairedAdjustmentEnabled = false;
+    private float strokeWidthDp = 2.4f;
     private int lineColor = 0xFF55E8F2, pointColor = 0xFFFFFFFF;
     private int activePoint = -1;
     private float downX, downY;
@@ -74,39 +77,41 @@ public final class BrowOverlayView extends View {
     }
 
     public void setFaceMappedToPreview(Map<Integer, PointF> points) {
-        landmarks = new HashMap<>(points);
-        PointF innerLeft = landmarks.get(133), innerRight = landmarks.get(362);
-        if (innerLeft != null && innerRight != null) {
-            symmetryAxisX = (innerLeft.x + innerRight.x) * 0.5f;
-            symmetrizeDetectedBrowPoints();
-        }
-        for (Map.Entry<Integer, PointF> entry : adjustmentOffsets.entrySet()) {
-            PointF base = landmarks.get(entry.getKey());
-            if (base != null) landmarks.put(entry.getKey(),
-                    new PointF(base.x + entry.getValue().x, base.y + entry.getValue().y));
-        }
+        observedLandmarks = copyPoints(points);
+        rebuildEditableLandmarks();
         invalidate();
     }
 
-    private void symmetrizeDetectedBrowPoints() {
-        if (!Float.isFinite(symmetryAxisX)) return;
-        for (int[] pair : PAIRS) {
-            PointF first = landmarks.get(pair[0]), second = landmarks.get(pair[1]);
-            if (first == null || second == null) continue;
-            float halfWidth = (Math.abs(first.x - symmetryAxisX)
-                    + Math.abs(second.x - symmetryAxisX)) * 0.5f;
-            float meanY = (first.y + second.y) * 0.5f;
-            if (first.x <= second.x) {
-                landmarks.put(pair[0], new PointF(symmetryAxisX - halfWidth, meanY));
-                landmarks.put(pair[1], new PointF(symmetryAxisX + halfWidth, meanY));
-            } else {
-                landmarks.put(pair[0], new PointF(symmetryAxisX + halfWidth, meanY));
-                landmarks.put(pair[1], new PointF(symmetryAxisX - halfWidth, meanY));
+    /** Paired editing is opt-in; natural asymmetry is preserved by default. */
+    public void setPairedAdjustmentEnabled(boolean enabled) {
+        pairedAdjustmentEnabled = enabled;
+    }
+
+    private void rebuildEditableLandmarks() {
+        landmarks = copyPoints(observedLandmarks);
+        for (Map.Entry<Integer, PointF> entry : adjustmentOffsets.entrySet()) {
+            PointF base = landmarks.get(entry.getKey());
+            if (base != null) {
+                landmarks.put(entry.getKey(), new PointF(
+                        base.x + entry.getValue().x, base.y + entry.getValue().y));
             }
         }
     }
 
-    public void clearFace() { landmarks.clear(); invalidate(); }
+    private Map<Integer, PointF> copyPoints(Map<Integer, PointF> source) {
+        Map<Integer, PointF> copy = new HashMap<>();
+        for (Map.Entry<Integer, PointF> entry : source.entrySet()) {
+            PointF point = entry.getValue();
+            if (point != null) copy.put(entry.getKey(), new PointF(point.x, point.y));
+        }
+        return copy;
+    }
+
+    public void clearFace() {
+        observedLandmarks.clear();
+        landmarks.clear();
+        invalidate();
+    }
     public void setShowContours(boolean show) { showContours = show; invalidate(); }
     public void setShowPoints(boolean show) { showPoints = show; invalidate(); }
     public void setStrokeWidthDp(float width) { strokeWidthDp = Math.max(1f, Math.min(6f, width)); updatePaints(); invalidate(); }
@@ -115,7 +120,11 @@ public final class BrowOverlayView extends View {
         lineColor = line; pointColor = points; updatePaints(); invalidate();
     }
 
-    public void resetAdjustments() { adjustmentOffsets.clear(); invalidate(); }
+    public void resetAdjustments() {
+        adjustmentOffsets.clear();
+        rebuildEditableLandmarks();
+        invalidate();
+    }
 
     private void updatePaints() {
         linePaint.setColor(lineColor);
@@ -202,9 +211,9 @@ public final class BrowOverlayView extends View {
         PointF nose = landmarks.get(1);
         PointF left = landmarks.get(133), right = landmarks.get(362);
         if (nose == null || left == null || right == null) return;
-        float axis = (left.x + right.x) * 0.5f;
-        canvas.drawLine(axis, Math.min(nose.y, left.y) - dp(18),
-                axis, Math.max(left.y, right.y) + dp(16), visagismPaint);
+        // The nose center is the facial midline reference, not the inner-eye midpoint.
+        canvas.drawLine(nose.x, Math.min(nose.y, left.y) - dp(18),
+                nose.x, Math.max(left.y, right.y) + dp(16), visagismPaint);
     }
 
     private Path smooth(PointF[] p) {
@@ -235,13 +244,19 @@ public final class BrowOverlayView extends View {
                         PointF previousOffset=adjustmentOffsets.get(activePoint);
                         if(previousOffset==null) previousOffset=new PointF(0f,0f);
                         adjustmentOffsets.put(activePoint,new PointF(previousOffset.x+dx,previousOffset.y+dy));
-                        int paired=pairedIndex(activePoint);
-                        if(paired!=-1 && Float.isFinite(symmetryAxisX)) {
-                            PointF pairedBase=landmarks.get(paired);
-                            if(pairedBase!=null) landmarks.put(paired,new PointF(pairedBase.x-dx,pairedBase.y+dy));
-                            PointF pairedOffset=adjustmentOffsets.get(paired);
-                            if(pairedOffset==null) pairedOffset=new PointF(0f,0f);
-                            adjustmentOffsets.put(paired,new PointF(pairedOffset.x-dx,pairedOffset.y+dy));
+                        if (pairedAdjustmentEnabled) {
+                            int paired = pairedIndex(activePoint);
+                            if (paired != -1) {
+                                PointF pairedBase = landmarks.get(paired);
+                                if (pairedBase != null) {
+                                    landmarks.put(paired,
+                                            new PointF(pairedBase.x - dx, pairedBase.y + dy));
+                                }
+                                PointF pairedOffset = adjustmentOffsets.get(paired);
+                                if (pairedOffset == null) pairedOffset = new PointF(0f, 0f);
+                                adjustmentOffsets.put(paired,
+                                        new PointF(pairedOffset.x - dx, pairedOffset.y + dy));
+                            }
                         }
                         downX=event.getX(); downY=event.getY();
                         if(adjustmentListener!=null) adjustmentListener.onPointAdjusted(activePoint,moved.x,moved.y);
