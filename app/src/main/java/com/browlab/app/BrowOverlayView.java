@@ -60,7 +60,7 @@ public final class BrowOverlayView extends View {
         pointBorder.setColor(0xFF08121B);
         anchorPaint.setStyle(Paint.Style.STROKE);
         anchorPaint.setStrokeWidth(dp(1.5f));
-        anchorPaint.setColor(0xFFFFD166);
+        anchorPaint.setColor(pointColor);
         visagismPaint.setStyle(Paint.Style.STROKE);
         visagismPaint.setStrokeWidth(dp(1.15f));
         visagismPaint.setColor(0xCCFFD166);
@@ -102,6 +102,8 @@ public final class BrowOverlayView extends View {
         glowPaint.setColor((lineColor & 0x00FFFFFF) | 0x55000000);
         glowPaint.setStrokeWidth(dp(strokeWidthDp * 3.1f));
         pointPaint.setColor(pointColor);
+        anchorPaint.setColor(pointColor);
+        visagismPaint.setColor((lineColor & 0x00FFFFFF) | 0xCC000000);
     }
 
     @Override protected void onDraw(Canvas canvas) {
@@ -123,6 +125,7 @@ public final class BrowOverlayView extends View {
         if (showContours) {
             canvas.drawPath(contour, glowPaint);
             canvas.drawPath(contour, linePaint);
+            drawVisagismLines(canvas, points, alaIndex, innerEyeIndex, outerEyeIndex);
         }
         if (showPoints) {
             for (int i=0;i<points.length;i++) {
@@ -130,8 +133,6 @@ public final class BrowOverlayView extends View {
                 float radius=dp((i==0 || i==4 || i==9) ? 4.4f : 2.8f);
                 canvas.drawCircle(p.x,p.y,radius+dp(1.2f),pointBorder);
                 canvas.drawCircle(p.x,p.y,radius,pointPaint);
-                // Start, arch and tail are the three primary visagism landmarks.
-                if (i==0 || i==4 || i==9) canvas.drawCircle(p.x,p.y,radius+dp(3.4f),anchorPaint);
             }
         }
     }
@@ -152,9 +153,11 @@ public final class BrowOverlayView extends View {
         canvas.drawLine(ala.x, ala.y, tail.x, tail.y, visagismPaint);
         canvas.drawLine(start.x, start.y, arch.x, arch.y, visagismPaint);
         canvas.drawLine(arch.x, arch.y, tail.x, tail.y, visagismPaint);
-        canvas.drawCircle(start.x, start.y, dp(4.5f), anchorPaint);
-        canvas.drawCircle(arch.x, arch.y, dp(4.5f), anchorPaint);
-        canvas.drawCircle(tail.x, tail.y, dp(4.5f), anchorPaint);
+        if (showPoints) {
+            canvas.drawCircle(start.x, start.y, dp(4.5f), anchorPaint);
+            canvas.drawCircle(arch.x, arch.y, dp(4.5f), anchorPaint);
+            canvas.drawCircle(tail.x, tail.y, dp(4.5f), anchorPaint);
+        }
     }
 
     private PointF closestToGuide(PointF[] contour, PointF a, PointF b) {
