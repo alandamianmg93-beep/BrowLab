@@ -3,7 +3,12 @@ package com.browlab.app;
 import android.Manifest;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
+import android.graphics.RectF;
 import android.graphics.PointF;
 import android.util.Rational;
 import android.graphics.Matrix;
@@ -87,16 +92,18 @@ public final class MainActivity extends ComponentActivity {
         final int rawImageWidth;
         final int rawImageHeight;
         final int rotationDegrees;
+        final String cropRectSummary;
         final long previewTransformVersion;
 
         FrameTransform(Matrix matrix, long cameraRequestId,
                        int rawImageWidth, int rawImageHeight, int rotationDegrees,
-                       long previewTransformVersion) {
+                       String cropRectSummary, long previewTransformVersion) {
             this.matrix = matrix == null ? null : new Matrix(matrix);
             this.cameraRequestId = cameraRequestId;
             this.rawImageWidth = rawImageWidth;
             this.rawImageHeight = rawImageHeight;
             this.rotationDegrees = rotationDegrees;
+            this.cropRectSummary = cropRectSummary;
             this.previewTransformVersion = previewTransformVersion;
         }
     }
@@ -309,13 +316,11 @@ public final class MainActivity extends ComponentActivity {
         toolsRow.addView(flashButton, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.MATCH_PARENT, 1f));
 
+        // The live viewer is a continuous video-analysis surface, not a photo mode.
+        // Still-photo capture belongs only to the dedicated photo-intake flow.
         detailCaptureButton = makeButton("CAPTURAR DETALLE");
+        detailCaptureButton.setVisibility(View.GONE);
         detailCaptureButton.setEnabled(false);
-        detailCaptureButton.setOnClickListener(v -> captureBrowDetail());
-        LinearLayout.LayoutParams detailParams = new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.MATCH_PARENT, 1f);
-        detailParams.leftMargin = dp(8);
-        toolsRow.addView(detailCaptureButton, detailParams);
 
         LinearLayout editRow = new LinearLayout(this);
         editRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -445,8 +450,46 @@ public final class MainActivity extends ComponentActivity {
         toggleParams.setMargins(0, 0, 0, dp(10));
         root.addView(controlsToggleButton, toggleParams);
 
-        screenFlashView = new View(this);
-        screenFlashView.setBackgroundColor(Color.WHITE);
+        // Front-screen fill light: the bright perimeter illuminates the face while
+        // a transparent horizontal oval keeps the eyebrows and eyes visible to the camera.
+        screenFlashView = new View(this) {
+            private final Paint cutoutPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Paint edgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+            @Override protected void onDraw(Canvas canvas) {
+                super.onDraw(canvas);
+                float width = getWidth();
+                float height = getHeight();
+                if (width <= 0f || height <= 0f) return;
+
+                canvas.saveLayer(0f, 0f, width, height, null);
+                canvas.drawColor(0xFFFFF8EE);
+
+                float ovalWidth = width * 0.90f;
+                float ovalHeight = height * 0.27f;
+                float centerX = width * 0.5f;
+                float centerY = height * 0.405f;
+                RectF viewingWindow = new RectF(
+                        centerX - ovalWidth * 0.5f,
+                        centerY - ovalHeight * 0.5f,
+                        centerX + ovalWidth * 0.5f,
+                        centerY + ovalHeight * 0.5f);
+
+                cutoutPaint.setStyle(Paint.Style.FILL);
+                cutoutPaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.CLEAR));
+                canvas.drawOval(viewingWindow, cutoutPaint);
+                cutoutPaint.setXfermode(null);
+
+                // A subtle boundary makes the clear viewing window easy to identify
+                // without placing an opaque layer over the eyes or eyebrow area.
+                edgePaint.setStyle(Paint.Style.STROKE);
+                edgePaint.setStrokeWidth(dp(2f));
+                edgePaint.setColor(0x66FFFFFF);
+                canvas.drawOval(viewingWindow, edgePaint);
+                canvas.restore();
+            }
+        };
+        screenFlashView.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
         screenFlashView.setVisibility(View.GONE);
         screenFlashView.setClickable(true);
         screenFlashView.setOnClickListener(v -> endScreenFlash());
@@ -610,13 +653,22 @@ public final class MainActivity extends ComponentActivity {
                         previewCoordinates[i * 2], previewCoordinates[i * 2 + 1]));
             }
 
-            if (!arePreviewAnchorsPlausible(points)) {
+            String alignmentRejection = previewAnchorRejectionReason(points);
+            if (alignmentRejection != null) {
+                String diagnostic = buildAlignmentDiagnostic(
+                        alignmentRejection, points, frameTransform, matrixValues);
+                long diagnosticNow = SystemClock.uptimeMillis();
+                if (diagnosticNow - lastAlignmentDiagnosticLogMs > 1200L) {
+                    lastAlignmentDiagnosticLogMs = diagnosticNow;
+                    android.util.Log.w("BrowLabAlignment", diagnostic);
+                }
                 runOnUiThread(() -> {
                     if (frameTransform.cameraRequestId != cameraRequestId.get()
                             || frameTransform.previewTransformVersion != previewTransformVersion.get()) return;
                     overlayView.clearFace();
                     if (!scanMode) {
-                        statusText.setText("Alineación facial fuera del marco esperado · guías ocultas por seguridad.");
+                        statusText.setText("Guías pausadas: " + alignmentRejection
+                                + " · no depiles siguiendo una guía hasta recuperar la alineación.");
                     }
                 });
                 return;
@@ -639,18 +691,35 @@ public final class MainActivity extends ComponentActivity {
      * visible preview or the nose/cheek topology is implausible. Scan landmarks
      * remain available in detector coordinates; only the screen overlay is hidden.
      */
-    private boolean arePreviewAnchorsPlausible(Map<Integer, PointF> points) {
-        if (points == null || previewView == null
-                || previewView.getWidth() <= 0 || previewView.getHeight() <= 0) return false;
+    private long lastAlignmentDiagnosticLogMs = 0L;
+
+    /**
+     * Returns the precise reason an overlay frame was rejected. The checks are
+     * intentionally conservative: this method never repairs coordinates or
+     * relaxes the safety gate; it only makes the failure diagnosable.
+     */
+    private String previewAnchorRejectionReason(Map<Integer, PointF> points) {
+        if (points == null) return "faltan puntos faciales";
+        if (previewView == null || previewView.getWidth() <= 0 || previewView.getHeight() <= 0) {
+            return "el visor todavía no tiene dimensiones válidas";
+        }
+
         int[] critical = {1, 33, 133, 234, 263, 362, 454};
+        String[] names = {"nariz", "ojo exterior izquierdo", "ojo interior izquierdo",
+                "mejilla izquierda", "ojo exterior derecho", "ojo interior derecho",
+                "mejilla derecha"};
         float margin = dp(18f);
         float maxX = previewView.getWidth() + margin;
         float maxY = previewView.getHeight() + margin;
-        for (int index : critical) {
-            PointF point = points.get(index);
-            if (point == null || !Float.isFinite(point.x) || !Float.isFinite(point.y)
-                    || point.x < -margin || point.y < -margin
-                    || point.x > maxX || point.y > maxY) return false;
+        for (int i = 0; i < critical.length; i++) {
+            PointF point = points.get(critical[i]);
+            if (point == null) return "no se recibió la referencia de " + names[i];
+            if (!Float.isFinite(point.x) || !Float.isFinite(point.y)) {
+                return "la referencia de " + names[i] + " produjo coordenadas no válidas";
+            }
+            if (point.x < -margin || point.y < -margin || point.x > maxX || point.y > maxY) {
+                return "la referencia de " + names[i] + " quedó fuera del visor";
+            }
         }
 
         PointF nose = points.get(1);
@@ -659,17 +728,47 @@ public final class MainActivity extends ComponentActivity {
         float cheekMinX = Math.min(cheekA.x, cheekB.x);
         float cheekMaxX = Math.max(cheekA.x, cheekB.x);
         float cheekSpan = cheekMaxX - cheekMinX;
-        if (cheekSpan < dp(35f)) return false;
+        if (cheekSpan < dp(35f)) {
+            return "las referencias de ambas mejillas quedaron demasiado juntas";
+        }
+
         float noseMargin = cheekSpan * 0.18f;
-        if (nose.x < cheekMinX - noseMargin || nose.x > cheekMaxX + noseMargin) return false;
+        if (nose.x < cheekMinX - noseMargin || nose.x > cheekMaxX + noseMargin) {
+            return "la nariz quedó fuera del intervalo de las mejillas; puede ser un giro lateral o un mapeo incorrecto";
+        }
 
         float eyeMargin = cheekSpan * 0.15f;
         int[] eyeAnchors = {33, 133, 263, 362};
         for (int index : eyeAnchors) {
             float x = points.get(index).x;
-            if (x < cheekMinX - eyeMargin || x > cheekMaxX + eyeMargin) return false;
+            if (x < cheekMinX - eyeMargin || x > cheekMaxX + eyeMargin) {
+                return "una referencia ocular no coincide con el intervalo de las mejillas";
+            }
         }
-        return true;
+        return null;
+    }
+
+    private String buildAlignmentDiagnostic(String reason, Map<Integer, PointF> points,
+                                            FrameTransform frame, float[] matrixValues) {
+        PointF nose = points.get(1);
+        PointF cheekA = points.get(234);
+        PointF cheekB = points.get(454);
+        String noseText = nose == null ? "missing"
+                : String.format(java.util.Locale.US, "%.1f,%.1f", nose.x, nose.y);
+        String cheekAText = cheekA == null ? "missing"
+                : String.format(java.util.Locale.US, "%.1f,%.1f", cheekA.x, cheekA.y);
+        String cheekBText = cheekB == null ? "missing"
+                : String.format(java.util.Locale.US, "%.1f,%.1f", cheekB.x, cheekB.y);
+        return "reason=" + reason
+                + " camera=" + (frontCameraActive ? "front" : "back")
+                + " raw=" + frame.rawImageWidth + "x" + frame.rawImageHeight
+                + " rotation=" + frame.rotationDegrees
+                + " crop=" + frame.cropRectSummary
+                + " preview=" + previewView.getWidth() + "x" + previewView.getHeight()
+                + " nose=" + noseText
+                + " cheek234=" + cheekAText
+                + " cheek454=" + cheekBText
+                + " matrix=" + java.util.Arrays.toString(matrixValues);
     }
 
     private void beginFacialScan() {
@@ -945,9 +1044,9 @@ public final class MainActivity extends ComponentActivity {
                         .build();
                 analysis.setAnalyzer(cameraExecutor,
                         imageProxy -> analyzeFrame(imageProxy, requestId));
-                ImageCapture stillCapture = new ImageCapture.Builder()
-                        .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                        .build();
+                // Live mode intentionally binds no ImageCapture use case.
+                // CameraX streams frames continuously to MediaPipe through ImageAnalysis.
+                imageCapture = null;
 
                 if (previewView.getWidth() <= 0 || previewView.getHeight() <= 0) {
                     previewView.post(() -> {
@@ -965,33 +1064,16 @@ public final class MainActivity extends ComponentActivity {
                             .setScaleType(ViewPort.FILL_CENTER)
                             .build();
                 }
-                UseCaseGroup fullGroup = new UseCaseGroup.Builder()
+                UseCaseGroup liveVideoGroup = new UseCaseGroup.Builder()
                         .setViewPort(viewPort)
                         .addUseCase(preview)
                         .addUseCase(analysis)
-                        .addUseCase(stillCapture)
                         .build();
 
                 provider.unbindAll();
-                try {
-                    // Do not request preview stabilization: it narrows the camera's
-                    // supported stream combinations on several multi-camera devices.
-                    activeCamera = provider.bindToLifecycle(this, selector, fullGroup);
-                    imageCapture = stillCapture;
-                } catch (IllegalArgumentException unsupportedThreeStreams) {
-                    // Keep the essential live analyzer + preview working. Detail-photo
-                    // capture is optional and must never prevent the live camera opening.
-                    provider.unbindAll();
-                    UseCaseGroup liveGroup = new UseCaseGroup.Builder()
-                            .setViewPort(viewPort)
-                            .addUseCase(preview)
-                            .addUseCase(analysis)
-                            .build();
-                    activeCamera = provider.bindToLifecycle(this, selector, liveGroup);
-                    imageCapture = null;
-                    runOnUiThread(() -> statusText.setText(
-                            "Cámara activa · captura de detalle no compatible en esta configuración."));
-                }
+                // Preview displays the continuous camera stream; ImageAnalysis feeds
+                // every latest frame to FaceLandmarker LIVE_STREAM. No photo use case.
+                activeCamera = provider.bindToLifecycle(this, selector, liveVideoGroup);
 
                 final Camera boundCamera = activeCamera;
                 frontCameraActive = selector == CameraSelector.DEFAULT_FRONT_CAMERA;
@@ -1012,12 +1094,10 @@ public final class MainActivity extends ComponentActivity {
                         flashButton.setText("FLASH NO DISPONIBLE");
                         flashButton.setEnabled(false);
                     }
-                    detailCaptureButton.setEnabled(
-                            selector == CameraSelector.DEFAULT_FRONT_CAMERA
-                                    && !scanMode && imageCapture != null);
-                    if (imageCapture != null) {
-                        statusText.setText("Cámara activa · análisis facial en tiempo real");
-                    }
+                    detailCaptureButton.setEnabled(false);
+                    statusText.setText(selector == CameraSelector.DEFAULT_FRONT_CAMERA
+                            ? "Vídeo en vivo · cámara frontal · seguimiento facial activo. No se graba ni se guardan fotogramas."
+                            : "Vídeo en vivo · cámara trasera · seguimiento facial activo. No se graba ni se guardan fotogramas.");
                 });
             } catch (Exception error) {
                 if (requestId != cameraRequestId.get()) return;
@@ -1063,8 +1143,8 @@ public final class MainActivity extends ComponentActivity {
                 endScreenFlash();
             } else {
                 beginScreenFlash();
-                flashButton.setText("FLASH FRONTAL: ACTIVO · TOCA LA PANTALLA PARA APAGAR");
-                statusText.setText("Iluminación frontal de pantalla activada.");
+                flashButton.setText("LUZ FRONTAL: ÓVALO ACTIVO · TOCA PARA APAGAR");
+                statusText.setText("Luz frontal periférica activada · óvalo central despejado para ver cejas y ojos.");
             }
             return;
         }
@@ -1094,8 +1174,8 @@ public final class MainActivity extends ComponentActivity {
     }
 
     /**
-     * Captures a high-resolution front-camera frame with a brief full-screen white flash.
-     * The resulting bitmap stays in memory only; it is never written to disk or uploaded.
+     * Activates a front-screen fill light with a transparent oval over the brow/eye area.
+     * The camera preview remains visible through the oval; this does not capture or save a photo.
      */
     private void beginScreenFlash() {
         WindowManager.LayoutParams attributes = getWindow().getAttributes();
@@ -1243,6 +1323,7 @@ public final class MainActivity extends ComponentActivity {
                     imageProxy.getWidth(),
                     imageProxy.getHeight(),
                     rotation,
+                    imageProxy.getCropRect().toShortString(),
                     framePreviewTransformVersion));
             trimOldFrameTransforms();
             try {
