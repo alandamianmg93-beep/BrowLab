@@ -1,0 +1,635 @@
+package com.browlab.app;
+
+import android.graphics.Bitmap;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Bundle;
+import android.view.Gravity;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import androidx.activity.ComponentActivity;
+
+import com.google.mediapipe.framework.image.BitmapImageBuilder;
+import com.google.mediapipe.framework.image.MPImage;
+import com.google.mediapipe.tasks.core.BaseOptions;
+import com.google.mediapipe.tasks.vision.core.RunningMode;
+import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker;
+import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult;
+import com.google.mediapipe.tasks.components.containers.NormalizedLandmark;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Runs the same official MediaPipe Face Landmarker model on the three accepted
+ * still images. Photos remain local; only normalized landmarks and pose transforms
+ * are eligible for the local profile store.
+ */
+public final class PhotoAnalysisActivity extends ComponentActivity {
+    public static final String EXTRA_FRONT_URI = "browlab.front.uri";
+    public static final String EXTRA_LEFT_URI = "browlab.left.uri";
+    public static final String EXTRA_RIGHT_URI = "browlab.right.uri";
+
+    private final ExecutorService analysisExecutor = Executors.newSingleThreadExecutor();
+    private TextView status;
+    private LinearLayout resultList;
+    private ProgressBar progress;
+    private volatile boolean destroyed;
+    private final List<Bitmap> ownedPreviewBitmaps = Collections.synchronizedList(new ArrayList<>());
+
+    private static final class ViewResult {
+        final String key;
+        final int landmarkCount;
+        final JSONArray points;
+        final JSONArray pose;
+        final float faceWidth;
+        final float faceHeight;
+        final float eyeDistance;
+        final Bitmap previewBitmap;
+        final FacialAnatomyAnalyzer.Result anatomy;
+        final ImageQualityAssessor.Metrics imageQuality;
+        final float noseOffset;
+        final EyebrowRegionAssessor.Region browARegion;
+        final EyebrowRegionAssessor.Region browBRegion;
+        final ImageQualityAssessor.Metrics browAQuality;
+        final ImageQualityAssessor.Metrics browBQuality;
+
+        ViewResult(String key, int landmarkCount, JSONArray points, JSONArray pose,
+                   float faceWidth, float faceHeight, float eyeDistance, Bitmap previewBitmap,
+                   FacialAnatomyAnalyzer.Result anatomy,
+                   ImageQualityAssessor.Metrics imageQuality, float noseOffset,
+                   EyebrowRegionAssessor.Region browARegion,
+                   EyebrowRegionAssessor.Region browBRegion,
+                   ImageQualityAssessor.Metrics browAQuality,
+                   ImageQualityAssessor.Metrics browBQuality) {
+            this.key = key;
+            this.landmarkCount = landmarkCount;
+            this.points = points;
+            this.pose = pose;
+            this.faceWidth = faceWidth;
+            this.faceHeight = faceHeight;
+            this.eyeDistance = eyeDistance;
+            this.previewBitmap = previewBitmap;
+            this.anatomy = anatomy;
+            this.imageQuality = imageQuality;
+            this.noseOffset = noseOffset;
+            this.browARegion = browARegion;
+            this.browBRegion = browBRegion;
+            this.browAQuality = browAQuality;
+            this.browBQuality = browBQuality;
+        }
+    }
+
+    @Override protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        buildUi();
+        String front = getIntent().getStringExtra(EXTRA_FRONT_URI);
+        String left = getIntent().getStringExtra(EXTRA_LEFT_URI);
+        String right = getIntent().getStringExtra(EXTRA_RIGHT_URI);
+        if (front == null || left == null || right == null) {
+            showFailure("Faltan fotografías. Vuelve a la pantalla anterior y revisa las tres vistas.");
+            return;
+        }
+        status.setText("Preparando el modelo facial…");
+        analysisExecutor.execute(() -> analyzeAll(front, left, right));
+    }
+
+    private void buildUi() {
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(20), dp(24), dp(20), dp(28));
+        root.setBackgroundColor(0xFF050910);
+        scroll.addView(root);
+        EdgeInsets.apply(scroll);
+        setContentView(scroll);
+
+        TextView title = makeText("BROWLAB", 25, 0xFFFFFFFF, true);
+        root.addView(title);
+        TextView subtitle = makeText("ANÁLISIS FACIAL MULTIVISTA", 12, 0xFF55DDE8, true);
+        subtitle.setPadding(0, dp(4), 0, dp(16));
+        root.addView(subtitle);
+
+        progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progress.setIndeterminate(true);
+        root.addView(progress, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(5)));
+        status = makeText("Esperando fotografías…", 14, 0xFFD7E2EA, false);
+        status.setPadding(0, dp(16), 0, dp(16));
+        root.addView(status);
+        resultList = new LinearLayout(this);
+        resultList.setOrientation(LinearLayout.VERTICAL);
+        root.addView(resultList);
+    }
+
+    private void analyzeAll(String frontUri, String leftUri, String rightUri) {
+        FaceLandmarker landmarker = null;
+        try {
+            BaseOptions base = BaseOptions.builder().setModelAssetPath("face_landmarker.task").build();
+            FaceLandmarker.FaceLandmarkerOptions options =
+                    FaceLandmarker.FaceLandmarkerOptions.builder()
+                            .setBaseOptions(base)
+                            .setRunningMode(RunningMode.IMAGE)
+                            .setNumFaces(2)
+                            .setMinFaceDetectionConfidence(0.55f)
+                            .setMinFacePresenceConfidence(0.55f)
+                            .setMinTrackingConfidence(0.55f)
+                            .setOutputFaceBlendshapes(false)
+                            .setOutputFacialTransformationMatrixes(true)
+                            .build();
+            landmarker = FaceLandmarker.createFromOptions(this, options);
+
+            List<ViewResult> results = new ArrayList<>();
+            String[] keys = {"front", "turnA", "turnB"};
+            String[] labels = {"Vista frontal", "Perfil izquierdo", "Perfil derecho"};
+            String[] uris = {frontUri, leftUri, rightUri};
+
+            for (int i = 0; i < uris.length; i++) {
+                if (destroyed || Thread.currentThread().isInterrupted()) return;
+                publishProgress("Analizando " + labels[i] + " (" + (i + 1) + "/3)…");
+                Bitmap bitmap = decodeAndScale(Uri.parse(uris[i]));
+                if (bitmap == null) throw new IllegalStateException(
+                        "No se pudo abrir la fotografía de " + labels[i] + ".");
+                synchronized (ownedPreviewBitmaps) {
+                    if (destroyed) { bitmap.recycle(); return; }
+                    ownedPreviewBitmaps.add(bitmap);
+                }
+                ImageQualityAssessor.Metrics imageQuality = assessImageQuality(bitmap);
+                try {
+                    // MPImage.close() owns its backing bitmap. Keep the original
+                    // for inspection and give the detector an independent copy.
+                    Bitmap detector = bitmap.copy(Bitmap.Config.ARGB_8888, false);
+                    MPImage mpImage = new BitmapImageBuilder(detector).build();
+                    FaceLandmarkerResult result;
+                    try {
+                        result = landmarker.detect(mpImage);
+                    } finally {
+                        mpImage.close();
+                    }
+                    List<List<NormalizedLandmark>> faces = result.faceLandmarks();
+                    if (faces == null || faces.isEmpty()) {
+                        throw new IllegalStateException("No se detectó un rostro en " + labels[i]
+                                + ". Reemplaza solo esa fotografía por una más clara y con el rostro visible.");
+                    }
+                    if (faces.size() != 1) throw new IllegalStateException(
+                            "Hay varios rostros en " + labels[i] + ". Selecciona una imagen individual.");
+                    List<NormalizedLandmark> face = faces.get(0);
+                    if (face.size() < 455) {
+                        throw new IllegalStateException("La detección de " + labels[i]
+                                + " está incompleta. Repite únicamente esa vista.");
+                    }
+                    JSONArray points = new JSONArray();
+                    float[][] coordinateArray = new float[face.size()][3];
+                    float minX = Float.MAX_VALUE, maxX = -Float.MAX_VALUE;
+                    float minY = Float.MAX_VALUE, maxY = -Float.MAX_VALUE;
+                    for (int landmarkIndex = 0; landmarkIndex < face.size(); landmarkIndex++) {
+                        NormalizedLandmark point = face.get(landmarkIndex);
+                        coordinateArray[landmarkIndex][0] = point.x();
+                        coordinateArray[landmarkIndex][1] = point.y();
+                        coordinateArray[landmarkIndex][2] = point.z();
+                        points.put(new JSONArray().put(point.x()).put(point.y()).put(point.z()));
+                        minX = Math.min(minX, point.x());
+                        maxX = Math.max(maxX, point.x());
+                        minY = Math.min(minY, point.y());
+                        maxY = Math.max(maxY, point.y());
+                    }
+                    List<float[]> matrices = result.facialTransformationMatrixes()
+                            .orElse(Collections.emptyList());
+                    if (matrices.isEmpty() || !FacialPoseMatrix.isValid(matrices.get(0))) {
+                        throw new IllegalStateException("El modelo detectó el rostro en " + labels[i]
+                                + ", pero no produjo una matriz de orientación válida. Revisa esa foto e inténtalo de nuevo.");
+                    }
+                    JSONArray pose = new JSONArray();
+                    for (float value : matrices.get(0)) pose.put(value);
+
+                    float eyeDistance = distance(face.get(133), face.get(362));
+                    FacialAnatomyAnalyzer.Result anatomy = "front".equals(keys[i])
+                            ? FacialAnatomyAnalyzer.analyze(coordinateArray, bitmap.getWidth(), bitmap.getHeight()) : null;
+                    float noseOffset = ViewOrientationAssessor.noseOffset(coordinateArray);
+                    EyebrowRegionAssessor.Region browARegion = null;
+                    EyebrowRegionAssessor.Region browBRegion = null;
+                    ImageQualityAssessor.Metrics browAQuality = null;
+                    ImageQualityAssessor.Metrics browBQuality = null;
+                    if ("front".equals(keys[i])) {
+                        browARegion = EyebrowRegionAssessor.compute(coordinateArray,
+                                EyebrowRegionAssessor.BROW_A, bitmap.getWidth(), bitmap.getHeight());
+                        browBRegion = EyebrowRegionAssessor.compute(coordinateArray,
+                                EyebrowRegionAssessor.BROW_B, bitmap.getWidth(), bitmap.getHeight());
+                        browAQuality = assessRegionQuality(bitmap, browARegion);
+                        browBQuality = assessRegionQuality(bitmap, browBRegion);
+                    }
+                    results.add(new ViewResult(keys[i], face.size(), points, pose,
+                            Math.max(0f, maxX - minX), Math.max(0f, maxY - minY), eyeDistance,
+                            bitmap, anatomy, imageQuality, noseOffset,
+                            browARegion, browBRegion, browAQuality, browBQuality));
+                } finally {
+                    // Retain the analysed pixels for the result overlay; release them in onDestroy.
+                }
+            }
+
+            JSONObject profile = buildProfile(results);
+            if (destroyed || Thread.currentThread().isInterrupted()) return;
+            boolean consistent = ViewOrientationAssessor.classifyFront(results.get(0).noseOffset)
+                    == ViewOrientationAssessor.Classification.FRONT_CANDIDATE
+                    && ViewOrientationAssessor.profilesPointInOppositeImageDirections(
+                            results.get(1).noseOffset,results.get(2).noseOffset);
+            // Inconsistent candidate views can still be inspected independently.
+            // They must not silently replace the previously saved facial profile.
+            boolean saved = consistent && FacialProfileStore.save(this, profile);
+            runOnUiThread(() -> showResults(results, saved, consistent));
+        } catch (Exception error) {
+            showFailure(error.getMessage() == null ? "Ocurrió un error al analizar las fotografías." : error.getMessage());
+        } finally {
+            if (landmarker != null) landmarker.close();
+        }
+    }
+
+    private Bitmap decodeAndScale(Uri uri) throws Exception {
+        return LocalImage.decode(this, uri, 1600);
+    }
+
+    private JSONObject buildProfile(List<ViewResult> results) throws Exception {
+        JSONObject views = new JSONObject();
+        JSONObject poses = new JSONObject();
+        for (ViewResult result : results) {
+            views.put(result.key, result.points);
+            poses.put(result.key, result.pose);
+        }
+        ViewResult front = results.get(0);
+        JSONObject measurements = new JSONObject();
+        measurements.put("faceWidthNormalized", front.faceWidth);
+        measurements.put("faceHeightNormalized", front.faceHeight);
+        measurements.put("eyeDistanceNormalized", front.eyeDistance);
+        measurements.put("frontLandmarkCount", front.landmarkCount);
+        // Profile measurements are numeric-only; explanatory units stay in the UI/docs.
+        if (front.anatomy != null && front.anatomy.isValid()) {
+            for (java.util.Map.Entry<String, Float> entry : front.anatomy.getRatios().entrySet()) {
+                measurements.put("anatomy_" + entry.getKey(), entry.getValue());
+            }
+            measurements.put("facialBilateralDeviationIndex",
+                    front.anatomy.getFacialBilateralDeviationIndex());
+            measurements.put("browAnchorDeviationIndex",
+                    front.anatomy.getBrowAnchorDeviationIndex());
+        }
+        for (ViewResult result : results) {
+            if (Float.isFinite(result.noseOffset)) {
+                // Schema 2 measurements are non-negative numbers. Store magnitude
+                // separately from a 0/1 direction flag; UI retains the signed value.
+                measurements.put("noseOffsetMagnitude_" + result.key,
+                        Math.abs(result.noseOffset));
+                measurements.put("noseOffsetPositiveDirection_" + result.key,
+                        result.noseOffset >= 0f ? 1 : 0);
+            }
+            String prefix = "quality_" + result.key + "_";
+            measurements.put(prefix + "meanLuminance", result.imageQuality.meanLuminance);
+            measurements.put(prefix + "luminanceStdDev", result.imageQuality.luminanceStdDev);
+            measurements.put(prefix + "clippedPixelFraction", result.imageQuality.clippedPixelFraction);
+            measurements.put(prefix + "laplacianVariance", result.imageQuality.laplacianVariance);
+            measurements.put(prefix + "sourceWidthPx", result.imageQuality.sourceWidth);
+            measurements.put(prefix + "sourceHeightPx", result.imageQuality.sourceHeight);
+        }
+        if (front.browARegion != null && front.browAQuality != null) {
+            putRegionQuality(measurements, "browA", front.browARegion, front.browAQuality);
+        }
+        if (front.browBRegion != null && front.browBQuality != null) {
+            putRegionQuality(measurements, "browB", front.browBRegion, front.browBQuality);
+        }
+        JSONObject profile = new JSONObject();
+        profile.put("views", views);
+        profile.put("measurements", measurements);
+        profile.put("poseMatrices", poses);
+        return profile;
+    }
+
+    /** Samples the full bitmap into a small grid; image indicators remain advisory. */
+    private ImageQualityAssessor.Metrics assessImageQuality(Bitmap bitmap) {
+        int sampleWidth = Math.max(3, Math.min(160, bitmap.getWidth()));
+        int sampleHeight = Math.max(3, Math.min(160, bitmap.getHeight()));
+        int[] pixels = new int[sampleWidth * sampleHeight];
+        for (int y = 0; y < sampleHeight; y++) {
+            int sourceY = Math.min(bitmap.getHeight() - 1,
+                    Math.round(y * (bitmap.getHeight() - 1f) / Math.max(1, sampleHeight - 1)));
+            for (int x = 0; x < sampleWidth; x++) {
+                int sourceX = Math.min(bitmap.getWidth() - 1,
+                        Math.round(x * (bitmap.getWidth() - 1f) / Math.max(1, sampleWidth - 1)));
+                pixels[y * sampleWidth + x] = bitmap.getPixel(sourceX, sourceY);
+            }
+        }
+        return ImageQualityAssessor.analyze(bitmap.getWidth(), bitmap.getHeight(),
+                sampleWidth, sampleHeight, pixels);
+    }
+
+    private ImageQualityAssessor.Metrics assessRegionQuality(
+            Bitmap bitmap, EyebrowRegionAssessor.Region region) {
+        if (bitmap == null || region == null || !region.isUsable()) return null;
+        int sampleWidth = Math.max(3, Math.min(96, region.width()));
+        int sampleHeight = Math.max(3, Math.min(48, region.height()));
+        int[] pixels = new int[sampleWidth * sampleHeight];
+        for (int y = 0; y < sampleHeight; y++) {
+            int sourceY = region.top + Math.min(region.height() - 1,
+                    Math.round(y * (region.height() - 1f) / Math.max(1, sampleHeight - 1)));
+            for (int x = 0; x < sampleWidth; x++) {
+                int sourceX = region.left + Math.min(region.width() - 1,
+                        Math.round(x * (region.width() - 1f) / Math.max(1, sampleWidth - 1)));
+                pixels[y * sampleWidth + x] = bitmap.getPixel(sourceX, sourceY);
+            }
+        }
+        return ImageQualityAssessor.analyzePatch(region.width(), region.height(),
+                sampleWidth, sampleHeight, pixels);
+    }
+
+    private void putRegionQuality(JSONObject measurements, String prefix,
+                                   EyebrowRegionAssessor.Region region,
+                                   ImageQualityAssessor.Metrics metrics) throws Exception {
+        measurements.put(prefix + "_regionWidthPx", region.width());
+        measurements.put(prefix + "_regionHeightPx", region.height());
+        measurements.put(prefix + "_meanLuminance", metrics.meanLuminance);
+        measurements.put(prefix + "_luminanceStdDev", metrics.luminanceStdDev);
+        measurements.put(prefix + "_clippedPixelFraction", metrics.clippedPixelFraction);
+        measurements.put(prefix + "_laplacianVariance", metrics.laplacianVariance);
+    }
+
+    private String eyebrowRegionDescription(String label,
+                                             EyebrowRegionAssessor.Region region,
+                                             ImageQualityAssessor.Metrics metrics) {
+        if (region == null || metrics == null) {
+            return label + ": no evaluable con los anclajes actuales.";
+        }
+        return label + " · zona aproximada " + region.width() + "×" + region.height()
+                + " px · brillo " + String.format(java.util.Locale.US, "%.1f", metrics.meanLuminance)
+                + " · contraste " + String.format(java.util.Locale.US, "%.1f", metrics.luminanceStdDev)
+                + " · detalle " + String.format(java.util.Locale.US, "%.1f", metrics.laplacianVariance)
+                + " · " + metrics.summary();
+    }
+
+    private float distance(NormalizedLandmark a, NormalizedLandmark b) {
+        float dx = a.x() - b.x(), dy = a.y() - b.y();
+        return (float) Math.sqrt(dx * dx + dy * dy);
+    }
+
+    private void publishProgress(String message) {
+        runOnUiThread(() -> {
+            if (!destroyed) status.setText(message);
+        });
+    }
+
+    private void showResults(List<ViewResult> results, boolean saved, boolean consistent) {
+        if (destroyed) return;
+        progress.setVisibility(android.view.View.GONE);
+        status.setText(saved
+                ? "Análisis facial completado. El perfil derivado quedó guardado localmente."
+                : !consistent ? "Revisa las vistas indicadas. Se muestran las observaciones; el perfil anterior se conserva."
+                : "Se detectaron las tres vistas, pero el perfil no superó la validación de almacenamiento.");
+        String[] labels = {"Frontal", "Izquierda", "Derecha"};
+        for (int i = 0; i < results.size(); i++) {
+            ViewResult result = results.get(i);
+            TextView item = makeText(labels[i] + "\n" + result.landmarkCount
+                    + " puntos faciales detectados\nAncho facial normalizado: "
+                    + String.format(java.util.Locale.US, "%.3f", result.faceWidth)
+                    + "\nAltura facial normalizada: "
+                    + String.format(java.util.Locale.US, "%.3f", result.faceHeight)
+                    + "\nDistancia ocular normalizada: "
+                    + String.format(java.util.Locale.US, "%.3f", result.eyeDistance)
+                    + "\nCobertura facial aproximada: "
+                    + String.format(java.util.Locale.US, "%.1f%% × %.1f%%",
+                            result.faceWidth * 100f, result.faceHeight * 100f)
+                    + "\nDesplazamiento nasal relativo (heurística 2D): "
+                    + (Float.isFinite(result.noseOffset)
+                            ? String.format(java.util.Locale.US, "%.3f", result.noseOffset)
+                            : "no disponible")
+                    + "\nIndicadores visuales orientativos: brillo "
+                    + String.format(java.util.Locale.US, "%.1f/255", result.imageQuality.meanLuminance)
+                    + " · contraste "
+                    + String.format(java.util.Locale.US, "%.1f", result.imageQuality.luminanceStdDev)
+                    + " · detalle "
+                    + String.format(java.util.Locale.US, "%.1f", result.imageQuality.laplacianVariance)
+                    + "\n" + result.imageQuality.summary()
+                    + "\nRevisión de vista: " + orientationDescription(i, result.noseOffset),
+                    13, 0xFFE1EDF4, false);
+            item.setPadding(dp(14), dp(14), dp(14), dp(14));
+            item.setBackgroundColor(0xFF111D29);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            params.topMargin = dp(10);
+            resultList.addView(item, params);
+
+            if ("front".equals(result.key) && result.anatomy != null && result.anatomy.isValid()) {
+                TextView anatomySummary = makeText(
+                        "DESVIACIÓN BILATERAL FACIAL (2D): "
+                                + String.format(java.util.Locale.US, "%.4f",
+                                result.anatomy.getFacialBilateralDeviationIndex())
+                                + "\nDESVIACIÓN ENTRE DOS ANCLAJES DE CEJA: "
+                                + String.format(java.util.Locale.US, "%.4f",
+                                result.anatomy.getBrowAnchorDeviationIndex())
+                                + "\nEl primer índice usa cinco pares faciales y excluye las cejas. "
+                                + "El segundo compara solo dos landmarks; no representa la forma completa "
+                                + "ni la asimetría del vello.",
+                        12, 0xFFB7C9D5, false);
+                anatomySummary.setPadding(dp(13), dp(11), dp(13), dp(11));
+                anatomySummary.setBackgroundColor(0xFF111D29);
+                LinearLayout.LayoutParams anatomyParams = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                anatomyParams.topMargin = dp(7);
+                resultList.addView(anatomySummary, anatomyParams);
+            }
+
+            if ("front".equals(result.key)) {
+                TextView browQuality = makeText(
+                        "CALIDAD VISUAL DE LAS ZONAS DE REFERENCIA\n"
+                                + eyebrowRegionDescription("Zona de ceja A",
+                                        result.browARegion, result.browAQuality)
+                                + "\n" + eyebrowRegionDescription("Zona de ceja B",
+                                        result.browBRegion, result.browBQuality)
+                                + "\nEstas regiones son recuadros aproximados derivados de landmarks; "
+                                + "incluyen piel circundante y no detectan ni delimitan pelos individuales.",
+                        12, 0xFFB7C9D5, false);
+                browQuality.setPadding(dp(13), dp(11), dp(13), dp(11));
+                browQuality.setBackgroundColor(0xFF111D29);
+                LinearLayout.LayoutParams browQualityParams = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                browQualityParams.topMargin = dp(7);
+                resultList.addView(browQuality, browQualityParams);
+            }
+
+            TextView guideTitle = makeText("TOCA LA FOTO PARA AMPLIAR CADA CEJA", 11,
+                    0xFF55DDE8, true);
+            LinearLayout.LayoutParams guideTitleParams = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            guideTitleParams.topMargin = dp(10);
+            resultList.addView(guideTitle, guideTitleParams);
+
+            FrameLayout imageFrame = new FrameLayout(this);
+            imageFrame.setBackgroundColor(0xFF09121B);
+            imageFrame.addView(new BrowPhotoOverlayView(this, result.previewBitmap, result.points),
+                    new FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+            LinearLayout.LayoutParams imageParams = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(260));
+            imageParams.topMargin = dp(6);
+            resultList.addView(imageFrame, imageParams);
+        }
+        ViewResult leftProfile = results.get(1);
+        ViewResult rightProfile = results.get(2);
+        boolean oppositeProfiles = ViewOrientationAssessor.profilesPointInOppositeImageDirections(
+                leftProfile.noseOffset, rightProfile.noseOffset);
+        TextView orientationReview = makeText(
+                oppositeProfiles
+                        ? "COMPROBACIÓN MULTIVISTA: las dos imágenes laterales muestran desplazamientos nasales opuestos en la proyección 2D. Esto solo respalda una revisión manual; no certifica el ángulo ni la identidad del lado."
+                        : "COMPROBACIÓN MULTIVISTA: no se pudo confirmar que los dos perfiles tengan desplazamientos nasales opuestos. Revisa las etiquetas y fotografías antes de usar estas vistas para conclusiones anatómicas.",
+                12, oppositeProfiles ? 0xFFB7C9D5 : 0xFFFFD18A, false);
+        orientationReview.setPadding(dp(13), dp(12), dp(13), dp(12));
+        orientationReview.setBackgroundColor(0xFF111D29);
+        LinearLayout.LayoutParams orientationParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        orientationParams.topMargin = dp(12);
+        resultList.addView(orientationReview, orientationParams);
+
+        if (ViewOrientationAssessor.classifyFront(results.get(0).noseOffset)
+                == ViewOrientationAssessor.Classification.FRONT_CANDIDATE) {
+            addMeshInspection(results.get(0));
+        }
+        TextView scope = makeText(
+                "Este resultado contiene referencias faciales y orientación estimada. "
+                + "Todavía no es segmentación de vello, diseño automático de cejas ni medición en milímetros.",
+                12, 0xFF91A8B8, false);
+        scope.setPadding(0, dp(18), 0, 0);
+        resultList.addView(scope);
+
+        Button revise = new Button(this);
+        revise.setText("REVISAR O REEMPLAZAR UNA VISTA");
+        revise.setAllCaps(false);
+        resultList.addView(revise,new LinearLayout.LayoutParams(-1,dp(48)));
+        revise.setOnClickListener(v -> finish());
+
+        Button liveButton = new Button(this);
+        liveButton.setText("ABRIR VISTA EN VIVO");
+        liveButton.setTextSize(14);
+        liveButton.setTextColor(0xFF06131A);
+        liveButton.setAllCaps(false);
+        liveButton.setTypeface(null, android.graphics.Typeface.BOLD);
+        liveButton.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFF55DDE8));
+        LinearLayout.LayoutParams liveParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(54));
+        liveParams.topMargin = dp(20);
+        resultList.addView(liveButton, liveParams);
+        liveButton.setOnClickListener(v -> {
+            Intent intent = new Intent(this, MainActivity.class);
+            intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            startActivity(intent);
+        });
+
+        TextView liveNote = makeText(
+                "La vista en vivo muestra referencias faciales preliminares. "
+                + "El seguimiento sobre una malla 3D fusionada y el diseño definitivo de cejas aún están en desarrollo.",
+                11, 0xFF91A8B8, false);
+        liveNote.setPadding(0, dp(10), 0, 0);
+        resultList.addView(liveNote);
+    }
+
+    private void addMeshInspection(ViewResult front) {
+        try {
+            float[][] xyz=new float[front.points.length()][3];
+            for (int i=0;i<xyz.length;i++) {
+                JSONArray p=front.points.getJSONArray(i);
+                for (int a=0;a<3;a++) xyz[i][a]=(float)p.getDouble(a);
+            }
+            RelativeFaceMesh mesh=new RelativeFaceMesh(xyz,front.previewBitmap.getWidth(),
+                    front.previewBitmap.getHeight());
+            TextView title=makeText("SUPERFICIE FACIAL ESTIMADA",17,0xFFFFFFFF,true);
+            title.setPadding(0,dp(20),0,dp(8));
+            resultList.addView(title);
+            resultList.addView(makeText("Gira y amplía la geometría de la vista frontal. "
+                    + "La profundidad es la estimación de MediaPipe. La textura procede de esta foto; "
+                    + "las regiones invisibles quedan sin representar. Las líneas cian son referencias "
+                    + "anatómicas del modelo. No es una fusión de las tres vistas.",
+                    12,0xFFB7C9D5,false));
+            MeshInspectionView view=new MeshInspectionView(this,mesh,front.previewBitmap);
+            resultList.addView(view,new LinearLayout.LayoutParams(-1,dp(320)));
+            LinearLayout buttons=new LinearLayout(this);
+            Button mode=new Button(this);
+            mode.setText("Ver textura");
+            mode.setAllCaps(false);
+            mode.setOnClickListener(v -> {
+                boolean textured=!mode.isSelected();
+                mode.setSelected(textured);
+                mode.setText(textured?"Ver anatomía":"Ver textura");
+                view.setTextured(textured);
+            });
+            buttons.addView(mode,new LinearLayout.LayoutParams(0,dp(48),1));
+            Button reset=new Button(this);
+            reset.setText("Centrar");
+            reset.setAllCaps(false);
+            reset.setOnClickListener(v -> view.reset());
+            buttons.addView(reset,new LinearLayout.LayoutParams(0,dp(48),1));
+            resultList.addView(buttons);
+        } catch(Exception invalid) {
+            resultList.addView(makeText("La superficie estimada no se pudo construir con esta vista.",
+                    12,0xFFFFD18A,false));
+        }
+    }
+
+    private String orientationDescription(int viewIndex, float offset) {
+        ViewOrientationAssessor.Classification classification = viewIndex == 0
+                ? ViewOrientationAssessor.classifyFront(offset)
+                : ViewOrientationAssessor.classifyProfile(offset);
+        switch (classification) {
+            case FRONT_CANDIDATE:
+                return "desplazamiento compatible con una vista frontal; estimación 2D, no prueba de pose";
+            case PROFILE_CANDIDATE:
+                return "desplazamiento compatible con un giro lateral; no equivale a grados de yaw";
+            case TOO_FRONTAL:
+                return viewIndex == 0
+                        ? "la nariz no queda dentro del margen frontal estimado"
+                        : "el giro lateral parece insuficiente";
+            case EXCESSIVE_TURN:
+                return "giro lateral aparente excesivo para esta comprobación";
+            default:
+                return "no evaluable: las anclas nasales/de mejilla no son fiables";
+        }
+    }
+
+    private void showFailure(String message) {
+        runOnUiThread(() -> {
+            if (destroyed) return;
+            progress.setVisibility(android.view.View.GONE);
+            status.setText("No se pudo completar el análisis:\n" + message);
+            TextView hint = makeText("Vuelve a la captura y reemplaza únicamente la vista indicada. "
+                    + "Las otras dos fotografías se conservan mientras esta pantalla siga abierta.",
+                    12, 0xFF91A8B8, false);
+            resultList.addView(hint);
+        });
+    }
+
+    private TextView makeText(String value, float size, int color, boolean bold) {
+        TextView text = new TextView(this);
+        text.setText(value);
+        text.setTextSize(size);
+        text.setTextColor(color);
+        if (bold) text.setTypeface(null, android.graphics.Typeface.BOLD);
+        return text;
+    }
+
+    private int dp(float value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    @Override protected void onDestroy() {
+        destroyed = true;
+        analysisExecutor.shutdownNow();
+        // An in-flight decoder may still be reading these bitmaps. Let Android
+        // reclaim them once the view and worker have both released them.
+        ownedPreviewBitmaps.clear();
+        super.onDestroy();
+    }
+}

@@ -1,6 +1,17 @@
 import java.net.URL
 import java.security.MessageDigest
 
+val stableDebugStoreFile = providers.environmentVariable("BROWLAB_SIGNING_STORE_FILE").orNull
+val stableDebugStorePassword = providers.environmentVariable("BROWLAB_SIGNING_STORE_PASSWORD").orNull
+val stableDebugKeyAlias = providers.environmentVariable("BROWLAB_SIGNING_KEY_ALIAS").orNull
+val stableDebugKeyPassword = providers.environmentVariable("BROWLAB_SIGNING_KEY_PASSWORD").orNull
+
+if (!stableDebugStoreFile.isNullOrBlank()) {
+    check(!stableDebugStorePassword.isNullOrBlank()) { "Missing BROWLAB_SIGNING_STORE_PASSWORD." }
+    check(!stableDebugKeyAlias.isNullOrBlank()) { "Missing BROWLAB_SIGNING_KEY_ALIAS." }
+    check(!stableDebugKeyPassword.isNullOrBlank()) { "Missing BROWLAB_SIGNING_KEY_PASSWORD." }
+}
+
 plugins {
     id("com.android.application")
 }
@@ -13,8 +24,8 @@ android {
         applicationId = "com.browlab.app"
         minSdk = 28
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 5
+        versionName = "0.4.0"
 
         // The first supported build targets modern arm64 Android phones.
         ndk {
@@ -25,6 +36,17 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    signingConfigs {
+        if (!stableDebugStoreFile.isNullOrBlank()) {
+            create("browlabStableDebug") {
+                storeFile = file(stableDebugStoreFile)
+                storePassword = stableDebugStorePassword
+                keyAlias = stableDebugKeyAlias
+                keyPassword = stableDebugKeyPassword
+            }
+        }
     }
 
     buildTypes {
@@ -38,6 +60,11 @@ android {
         debug {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
+            // CI debug builds use a persistent key when configured. Without it,
+            // Android/Gradle falls back to the runner's temporary debug key.
+            if (!stableDebugStoreFile.isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("browlabStableDebug")
+            }
         }
     }
 }
@@ -80,6 +107,9 @@ tasks.named("preBuild").configure {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.14.1")
+
     val cameraX = "1.6.2"
     implementation("androidx.activity:activity:1.10.1")
     implementation("androidx.core:core:1.16.0")

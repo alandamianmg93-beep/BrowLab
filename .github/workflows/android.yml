@@ -2,9 +2,20 @@ name: BrowLab Android APK
 
 on:
   push:
-    branches: [main, feature/facial-profile-scan]
+    branches:
+      - main
+      - feature/facial-profile-scan
+      - feature/browlab-experience-redesign
+      - fix/coordinate-mapping-natural-brows
+      - fix/reliable-capture-and-installation
+      - feature/photo-video-intake
+      - feature/anatomy-analysis-foundation
   pull_request:
-    branches: [main]
+    branches:
+      - main
+      - feature/browlab-experience-redesign
+      - fix/coordinate-mapping-natural-brows
+      - fix/portrait-camera-first-layout
   workflow_dispatch:
 
 concurrency:
@@ -16,7 +27,7 @@ permissions:
 
 jobs:
   build-debug-apk:
-    name: Build BrowLab debug APK
+    name: Build and verify BrowLab debug APK
     runs-on: ubuntu-latest
     steps:
       - name: Checkout source
@@ -41,13 +52,96 @@ jobs:
           yes | sdkmanager --licenses
           sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
 
-      - name: Build debug APK
-        run: gradle --no-daemon :app:assembleDebug
+      - name: Configure persistent debug signing key
+        env:
+          BROWLAB_SIGNING_KEYSTORE_BASE64: ${{ secrets.BROWLAB_SIGNING_KEYSTORE_BASE64 }}
+          BROWLAB_SIGNING_STORE_PASSWORD: ${{ secrets.BROWLAB_SIGNING_STORE_PASSWORD }}
+          BROWLAB_SIGNING_KEY_ALIAS: ${{ secrets.BROWLAB_SIGNING_KEY_ALIAS }}
+          BROWLAB_SIGNING_KEY_PASSWORD: ${{ secrets.BROWLAB_SIGNING_KEY_PASSWORD }}
+        run: |
+          if [[ -n "$BROWLAB_SIGNING_KEYSTORE_BASE64" ]]; then
+            test -n "$BROWLAB_SIGNING_STORE_PASSWORD"
+            test -n "$BROWLAB_SIGNING_KEY_ALIAS"
+            test -n "$BROWLAB_SIGNING_KEY_PASSWORD"
+            KEYSTORE_PATH="$RUNNER_TEMP/browlab-debug.jks"
+            printf '%s' "$BROWLAB_SIGNING_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+            test -s "$KEYSTORE_PATH"
+            echo "BROWLAB_SIGNING_STORE_FILE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+            echo "BROWLAB_SIGNING_STORE_PASSWORD=$BROWLAB_SIGNING_STORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "BROWLAB_SIGNING_KEY_ALIAS=$BROWLAB_SIGNING_KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "BROWLAB_SIGNING_KEY_PASSWORD=$BROWLAB_SIGNING_KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "BROWLAB_SIGNING_MODE=stable" >> "$GITHUB_ENV"
+            FINGERPRINT=$(keytool -list -v -keystore "$KEYSTORE_PATH" -storepass "$BROWLAB_SIGNING_STORE_PASSWORD" -alias "$BROWLAB_SIGNING_KEY_ALIAS" | awk -F': ' '/SHA256:/{gsub(":","",$2); print tolower($2); exit}')
+            echo "BROWLAB_SIGNING_CERT_SHA256=$FINGERPRINT" >> "$GITHUB_ENV"
+            echo "Persistent BrowLab debug signing key configured."
+          else
+            echo "BROWLAB_SIGNING_MODE=ephemeral" >> "$GITHUB_ENV"
+            echo "BROWLAB_SIGNING_CERT_SHA256=not-configured" >> "$GITHUB_ENV"
+            echo "::warning::Persistent signing secrets are not configured. This APK can be installed cleanly, but a later CI APK may not be accepted as an update."
+          fi
 
-      - name: Upload APK artifact
+      - name: Run unit tests and build debug APK (retry transient repository failures)
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            echo "Build/test attempt $attempt of 3"
+            if gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug; then
+              exit 0
+            fi
+            if [[ "$attempt" -lt 3 ]]; then
+              echo "Build did not complete. Retrying after a short delay in case a dependency repository is rate-limiting requests."
+              sleep $((attempt * 15))
+            fi
+          done
+          echo "::error::Unit tests and APK build failed after 3 attempts."
+          exit 1
+
+      - name: Verify APK and write build metadata
+        run: |
+          set -o pipefail
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          "$APKSIGNER" verify --verbose "$APK"
+          ACTUAL_CERT_SHA256=$("$APKSIGNER" verify --print-certs "$APK" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/{gsub(":","",$2); print tolower($2); exit}')
+          test -n "$ACTUAL_CERT_SHA256"
+          if [[ "${BROWLAB_SIGNING_MODE:-ephemeral}" == "stable" && "$ACTUAL_CERT_SHA256" != "${BROWLAB_SIGNING_CERT_SHA256:-}" ]]; then
+            echo "::error::APK signing certificate does not match the configured persistent key."
+            exit 1
+          fi
+          mkdir -p app/build/outputs/apk/debug
+          {
+            echo "BrowLab build"
+            echo "commit=$GITHUB_SHA"
+            echo "variant=debug"
+            echo "application_id=com.browlab.app.debug"
+            echo "version_code=5"
+            echo "version_name=0.4.0-debug"
+            echo "signing_mode=${BROWLAB_SIGNING_MODE:-unknown}"
+            echo "certificate_sha256=$ACTUAL_CERT_SHA256"
+            echo "note=Anatomical references for testing only. No hair segmentation or removal guidance."
+          } > app/build/outputs/apk/debug/BrowLab-build-info.txt
+          python3 - <<'PYTEST' | tee -a app/build/outputs/apk/debug/BrowLab-build-info.txt
+          import pathlib, xml.etree.ElementTree as ET
+          paths = list(pathlib.Path("app/build/test-results/testDebugUnitTest").glob("TEST-*.xml"))
+          assert paths, "No unit-test reports found"
+          totals = {key: 0 for key in ("tests", "failures", "errors", "skipped")}
+          for path in paths:
+              root = ET.parse(path).getroot()
+              for key in totals:
+                  totals[key] += int(root.get(key, "0"))
+          for key, value in totals.items():
+              print(f"{key}={value}")
+          assert totals["tests"] > 0 and totals["failures"] == 0 and totals["errors"] == 0
+          PYTEST
+          ls -lh "$APK" app/build/outputs/apk/debug/BrowLab-build-info.txt
+
+      - name: Upload APK and build metadata
         uses: actions/upload-artifact@v4
         with:
           name: BrowLab-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/debug/BrowLab-build-info.txt
           if-no-files-found: error
           retention-days: 14
