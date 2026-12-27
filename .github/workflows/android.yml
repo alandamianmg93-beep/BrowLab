@@ -115,7 +115,7 @@ jobs:
             echo "version_name=0.3.0-debug"
             echo "signing_mode=${BROWLAB_SIGNING_MODE:-unknown}"
             echo "certificate_sha256=$ACTUAL_CERT_SHA256"
-            echo "note=This multiview scan stores normalized landmarks; it is not metric 3D reconstruction."
+            echo "note=This scan stores normalized landmarks and per-view 4x4 canonical-to-observed pose transforms; it does not fuse a metric 3D mesh."
           } > app/build/outputs/apk/debug/BrowLab-build-info.txt
           ls -lh "$APK" app/build/outputs/apk/debug/BrowLab-build-info.txt
 
