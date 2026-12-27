@@ -1,6 +1,7 @@
 package com.browlab.app;
 
 import android.Manifest;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -286,6 +287,20 @@ public final class MainActivity extends ComponentActivity {
                 Gravity.TOP);
         statusParams.setMargins(dp(14), dp(78), dp(14), 0);
         root.addView(statusText, statusParams);
+
+        Button photoIntakeButton = makeButton("NUEVO ANÁLISIS · FOTOS / VÍDEO");
+        photoIntakeButton.setTextSize(12);
+        photoIntakeButton.setTypeface(null, android.graphics.Typeface.BOLD);
+        photoIntakeButton.setTextColor(Color.rgb(4, 17, 25));
+        photoIntakeButton.setBackground(panelBackground(0xFF55E4E8, 0xFF55E4E8, 18));
+        LinearLayout.LayoutParams photoIntakeParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(48));
+        photoIntakeParams.bottomMargin = dp(8);
+        bottomPanel.addView(photoIntakeButton, photoIntakeParams);
+        photoIntakeButton.setOnClickListener(v -> {
+            startActivity(new Intent(this, CaptureIntakeActivity.class));
+            setControlsExpanded(false);
+        });
 
         scanButton = makeButton("REGISTRAR VISTAS DEL ROSTRO");
         scanButton.setTextSize(13);
