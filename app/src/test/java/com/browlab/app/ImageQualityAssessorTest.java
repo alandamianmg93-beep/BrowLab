@@ -40,6 +40,21 @@ public class ImageQualityAssessorTest {
         assertTrue(checkerMetrics.laplacianVariance > flatMetrics.laplacianVariance);
     }
 
+    @Test public void localPatchDoesNotMisreportItsSmallCropAsSourceResolution() {
+        int width = 32;
+        int height = 24;
+        int[] pixels = new int[width * height];
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                int value = ((x + y) & 1) == 0 ? 70 : 180;
+                pixels[y * width + x] = 0xFF000000 | (value << 16) | (value << 8) | value;
+            }
+        }
+        ImageQualityAssessor.Metrics metrics =
+                ImageQualityAssessor.analyzePatch(180, 42, width, height, pixels);
+        assertFalse(metrics.summary().contains("Resolución limitada"));
+    }
+
     @Test public void reportsLimitedSourceResolution() {
         int[] pixels = new int[16 * 16];
         java.util.Arrays.fill(pixels, 0xFF808080);
