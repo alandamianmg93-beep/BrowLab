@@ -71,6 +71,7 @@ public final class MainActivity extends ComponentActivity {
     private static final int MAX_PENDING_FRAME_TRANSFORMS = 16;
     private final AtomicLong lastTimestamp = new AtomicLong(0L);
     private final AtomicLong cameraRequestId = new AtomicLong(0L);
+    private final AtomicLong previewTransformVersion = new AtomicLong(0L);
     private final ConcurrentHashMap<Long, FrameTransform> frameTransforms = new ConcurrentHashMap<>();
 
     private static final class FrameTransform {
@@ -79,14 +80,17 @@ public final class MainActivity extends ComponentActivity {
         final int rawImageWidth;
         final int rawImageHeight;
         final int rotationDegrees;
+        final long previewTransformVersion;
 
         FrameTransform(Matrix matrix, long cameraRequestId,
-                       int rawImageWidth, int rawImageHeight, int rotationDegrees) {
+                       int rawImageWidth, int rawImageHeight, int rotationDegrees,
+                       long previewTransformVersion) {
             this.matrix = matrix == null ? null : new Matrix(matrix);
             this.cameraRequestId = cameraRequestId;
             this.rawImageWidth = rawImageWidth;
             this.rawImageHeight = rawImageHeight;
             this.rotationDegrees = rotationDegrees;
+            this.previewTransformVersion = previewTransformVersion;
         }
     }
 
@@ -142,16 +146,16 @@ public final class MainActivity extends ComponentActivity {
         previewView.setImplementationMode(PreviewView.ImplementationMode.COMPATIBLE);
         previewView.getPreviewStreamState().observe(this, state -> {
             if (state == PreviewView.StreamState.STREAMING) {
-                previewOutputTransform = previewView.getOutputTransform();
+                refreshPreviewOutputTransform();
             } else {
-                previewOutputTransform = null;
+                invalidatePreviewOutputTransform();
                 if (overlayView != null) overlayView.clearFace();
             }
         });
         previewView.addOnLayoutChangeListener((view, left, top, right, bottom,
                                                oldLeft, oldTop, oldRight, oldBottom) -> {
             if (previewView.getPreviewStreamState().getValue() == PreviewView.StreamState.STREAMING) {
-                previewOutputTransform = previewView.getOutputTransform();
+                refreshPreviewOutputTransform();
             }
         });
         root.addView(previewView, new FrameLayout.LayoutParams(
@@ -359,7 +363,7 @@ public final class MainActivity extends ComponentActivity {
         });
 
         TextView note = new TextView(this);
-        note.setText("Arrastra los puntos para ajustar; los pares se reflejan. Inicio, arco y cola usan referencias faciales. No detecta vello individual.");
+        note.setText("Arrastra cada punto para ajustar cada ceja por separado. Inicio, arco y cola son guías anatómicas preliminares; todavía no detectamos vello individual.");
         note.setTextColor(0xFF8FA4B5);
         note.setTextSize(10);
         note.setGravity(Gravity.CENTER);
@@ -382,6 +386,17 @@ public final class MainActivity extends ComponentActivity {
         root.addView(screenFlashView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(root);
+    }
+
+    private void refreshPreviewOutputTransform() {
+        OutputTransform transform = previewView.getOutputTransform();
+        previewOutputTransform = transform;
+        previewTransformVersion.incrementAndGet();
+    }
+
+    private void invalidatePreviewOutputTransform() {
+        previewOutputTransform = null;
+        previewTransformVersion.incrementAndGet();
     }
 
     private android.graphics.drawable.GradientDrawable panelBackground(int fill, int stroke, int radiusDp) {
@@ -438,7 +453,8 @@ public final class MainActivity extends ComponentActivity {
             // Results can arrive after a camera switch. Never draw a result from the
             // previous camera session over the new preview.
             if (frameTransform == null
-                    || frameTransform.cameraRequestId != cameraRequestId.get()) {
+                    || frameTransform.cameraRequestId != cameraRequestId.get()
+                    || frameTransform.previewTransformVersion != previewTransformVersion.get()) {
                 return;
             }
 
@@ -704,7 +720,7 @@ public final class MainActivity extends ComponentActivity {
     private void startCamera(CameraSelector selector) {
         if (screenFlashActive) endScreenFlash();
         overlayView.clearFace();
-        previewOutputTransform = null;
+        invalidatePreviewOutputTransform();
         frameTransforms.clear();
         final long requestId = cameraRequestId.incrementAndGet();
         statusText.setText(selector == CameraSelector.DEFAULT_BACK_CAMERA
@@ -965,6 +981,12 @@ public final class MainActivity extends ComponentActivity {
             if (landmarker == null || frameCameraRequestId != cameraRequestId.get()) return;
 
             int rotation = imageProxy.getImageInfo().getRotationDegrees();
+            long framePreviewTransformVersion = previewTransformVersion.get();
+            OutputTransform targetTransform = previewOutputTransform;
+            if (framePreviewTransformVersion != previewTransformVersion.get()) {
+                targetTransform = null;
+            }
+
             Matrix frameToPreview = null;
             try {
                 ImageProxyTransformFactory transformFactory = new ImageProxyTransformFactory();
@@ -974,7 +996,6 @@ public final class MainActivity extends ComponentActivity {
                 transformFactory.setUsingCropRect(false);
                 transformFactory.setUsingRotationDegrees(true);
                 OutputTransform sourceTransform = transformFactory.getOutputTransform(imageProxy);
-                OutputTransform targetTransform = previewOutputTransform;
                 if (targetTransform != null) {
                     Matrix mapping = new Matrix();
                     new CoordinateTransform(sourceTransform, targetTransform).transform(mapping);
@@ -1008,7 +1029,8 @@ public final class MainActivity extends ComponentActivity {
                     frameCameraRequestId,
                     imageProxy.getWidth(),
                     imageProxy.getHeight(),
-                    rotation));
+                    rotation,
+                    framePreviewTransformVersion));
             trimOldFrameTransforms();
             try {
                 landmarker.detectAsync(mpImage, imageOptions, timestamp);
