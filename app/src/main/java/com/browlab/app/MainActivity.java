@@ -272,8 +272,13 @@ public final class MainActivity extends ComponentActivity {
         statusText.setText("Centra tu rostro para iniciar el análisis.");
         statusText.setTextColor(0xFFE4EDF5);
         statusText.setTextSize(13);
-        statusText.setPadding(0, dp(7), 0, dp(12));
-        bottomPanel.addView(statusText);
+        statusText.setPadding(dp(12), dp(8), dp(12), dp(8));
+        statusText.setBackground(panelBackground(0xCC0A1420, 0x5539D9E8, 14));
+        FrameLayout.LayoutParams statusParams = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP);
+        statusParams.setMargins(dp(14), dp(78), dp(14), 0);
+        root.addView(statusText, statusParams);
 
         scanButton = makeButton("REGISTRAR VISTAS DEL ROSTRO");
         scanButton.setTextSize(13);
