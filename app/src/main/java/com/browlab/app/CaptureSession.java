@@ -127,6 +127,12 @@ public final class CaptureSession {
         return true;
     }
 
+    /** Clears every selected view and any temporary, unselected video candidates. */
+    public synchronized void clear() {
+        entries.clear();
+        for (List<VideoCandidate> candidates : videoCandidates.values()) candidates.clear();
+    }
+
     public synchronized int acceptedCount() {
         int count = 0;
         for (ImageEntry entry : entries.values()) if (entry.state == State.ACCEPTED) count++;
