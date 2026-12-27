@@ -33,7 +33,7 @@ public final class BrowOverlayView extends View {
     private final Paint anchorPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint visagismPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private Map<Integer, PointF> landmarks = new HashMap<>();
-    private final Map<Integer, PointF> adjustments = new HashMap<>();
+    private final Map<Integer, PointF> adjustmentOffsets = new HashMap<>();
     private boolean showContours = true, showPoints = true, mirrored = true;
     private float strokeWidthDp = 2.4f, symmetryAxisX = Float.NaN;
     private int lineColor = 0xFF55E8F2, pointColor = 0xFFFFFFFF;
@@ -75,8 +75,10 @@ public final class BrowOverlayView extends View {
 
     public void setFaceMappedToPreview(Map<Integer, PointF> points) {
         landmarks = new HashMap<>(points);
-        for (Map.Entry<Integer, PointF> entry : adjustments.entrySet()) {
-            if (landmarks.containsKey(entry.getKey())) landmarks.put(entry.getKey(), new PointF(entry.getValue().x, entry.getValue().y));
+        for (Map.Entry<Integer, PointF> entry : adjustmentOffsets.entrySet()) {
+            PointF base = landmarks.get(entry.getKey());
+            if (base != null) landmarks.put(entry.getKey(),
+                    new PointF(base.x + entry.getValue().x, base.y + entry.getValue().y));
         }
         PointF innerLeft = landmarks.get(133), innerRight = landmarks.get(362);
         if (innerLeft != null && innerRight != null) symmetryAxisX = (innerLeft.x + innerRight.x) * 0.5f;
@@ -92,7 +94,7 @@ public final class BrowOverlayView extends View {
         lineColor = line; pointColor = points; updatePaints(); invalidate();
     }
 
-    public void resetAdjustments() { adjustments.clear(); invalidate(); }
+    public void resetAdjustments() { adjustmentOffsets.clear(); invalidate(); }
 
     private void updatePaints() {
         linePaint.setColor(lineColor);
@@ -183,12 +185,16 @@ public final class BrowOverlayView extends View {
                         float dx=event.getX()-downX, dy=event.getY()-downY;
                         PointF moved=new PointF(old.x+dx,old.y+dy);
                         landmarks.put(activePoint,moved);
-                        adjustments.put(activePoint,moved);
+                        PointF previousOffset=adjustmentOffsets.get(activePoint);
+                        if(previousOffset==null) previousOffset=new PointF(0f,0f);
+                        adjustmentOffsets.put(activePoint,new PointF(previousOffset.x+dx,previousOffset.y+dy));
                         int paired=pairedIndex(activePoint);
                         if(paired!=-1 && Float.isFinite(symmetryAxisX)) {
-                            PointF mirror=new PointF(2f*symmetryAxisX-moved.x,moved.y);
-                            landmarks.put(paired,mirror);
-                            adjustments.put(paired,mirror);
+                            PointF pairedBase=landmarks.get(paired);
+                            if(pairedBase!=null) landmarks.put(paired,new PointF(pairedBase.x-dx,pairedBase.y+dy));
+                            PointF pairedOffset=adjustmentOffsets.get(paired);
+                            if(pairedOffset==null) pairedOffset=new PointF(0f,0f);
+                            adjustmentOffsets.put(paired,new PointF(pairedOffset.x-dx,pairedOffset.y+dy));
                         }
                         downX=event.getX(); downY=event.getY();
                         if(adjustmentListener!=null) adjustmentListener.onPointAdjusted(activePoint,moved.x,moved.y);
