@@ -423,10 +423,10 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                         "DESVIACIÓN BILATERAL FACIAL (2D): "
                                 + String.format(java.util.Locale.US, "%.4f",
                                 result.anatomy.getFacialBilateralDeviationIndex())
-                                + "\\nDESVIACIÓN ENTRE DOS ANCLAJES DE CEJA: "
+                                + "\nDESVIACIÓN ENTRE DOS ANCLAJES DE CEJA: "
                                 + String.format(java.util.Locale.US, "%.4f",
                                 result.anatomy.getBrowAnchorDeviationIndex())
-                                + "\\nEl primer índice usa cinco pares faciales y excluye las cejas. "
+                                + "\nEl primer índice usa cinco pares faciales y excluye las cejas. "
                                 + "El segundo compara solo dos landmarks; no representa la forma completa "
                                 + "ni la asimetría del vello.",
                         12, 0xFFB7C9D5, false);
@@ -440,12 +440,12 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
 
             if ("front".equals(result.key)) {
                 TextView browQuality = makeText(
-                        "CALIDAD VISUAL DE LAS ZONAS DE REFERENCIA\\n"
+                        "CALIDAD VISUAL DE LAS ZONAS DE REFERENCIA\n"
                                 + eyebrowRegionDescription("Zona de ceja A",
                                         result.browARegion, result.browAQuality)
-                                + "\\n" + eyebrowRegionDescription("Zona de ceja B",
+                                + "\n" + eyebrowRegionDescription("Zona de ceja B",
                                         result.browBRegion, result.browBQuality)
-                                + "\\nEstas regiones son recuadros aproximados derivados de landmarks; "
+                                + "\nEstas regiones son recuadros aproximados derivados de landmarks; "
                                 + "incluyen piel circundante y no detectan ni delimitan pelos individuales.",
                         12, 0xFFB7C9D5, false);
                 browQuality.setPadding(dp(13), dp(11), dp(13), dp(11));
