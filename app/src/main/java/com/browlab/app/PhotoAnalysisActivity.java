@@ -60,11 +60,12 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         final Bitmap previewBitmap;
         final FacialAnatomyAnalyzer.Result anatomy;
         final ImageQualityAssessor.Metrics imageQuality;
+        final float noseOffset;
 
         ViewResult(String key, int landmarkCount, JSONArray points, JSONArray pose,
                    float faceWidth, float faceHeight, float eyeDistance, Bitmap previewBitmap,
                    FacialAnatomyAnalyzer.Result anatomy,
-                   ImageQualityAssessor.Metrics imageQuality) {
+                   ImageQualityAssessor.Metrics imageQuality, float noseOffset) {
             this.key = key;
             this.landmarkCount = landmarkCount;
             this.points = points;
@@ -75,6 +76,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
             this.previewBitmap = previewBitmap;
             this.anatomy = anatomy;
             this.imageQuality = imageQuality;
+            this.noseOffset = noseOffset;
         }
     }
 
@@ -194,9 +196,10 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                     float eyeDistance = distance(face.get(133), face.get(362));
                     FacialAnatomyAnalyzer.Result anatomy = "front".equals(keys[i])
                             ? FacialAnatomyAnalyzer.analyze(coordinateArray) : null;
+                    float noseOffset = ViewOrientationAssessor.noseOffset(coordinateArray);
                     results.add(new ViewResult(keys[i], face.size(), points, pose,
                             Math.max(0f, maxX - minX), Math.max(0f, maxY - minY), eyeDistance,
-                            bitmap, anatomy, imageQuality));
+                            bitmap, anatomy, imageQuality, noseOffset));
                 } finally {
                     // Retain the analysed pixels for the result overlay; release them in onDestroy.
                 }
@@ -250,6 +253,9 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                     front.anatomy.getBrowAnchorDeviationIndex());
         }
         for (ViewResult result : results) {
+            if (Float.isFinite(result.noseOffset)) {
+                measurements.put("noseOffset_" + result.key, result.noseOffset);
+            }
             String prefix = "quality_" + result.key + "_";
             measurements.put(prefix + "meanLuminance", result.imageQuality.meanLuminance);
             measurements.put(prefix + "luminanceStdDev", result.imageQuality.luminanceStdDev);
@@ -313,13 +319,18 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                     + "\nCobertura facial aproximada: "
                     + String.format(java.util.Locale.US, "%.1f%% × %.1f%%",
                             result.faceWidth * 100f, result.faceHeight * 100f)
+                    + "\nDesplazamiento nasal relativo (heurística 2D): "
+                    + (Float.isFinite(result.noseOffset)
+                            ? String.format(java.util.Locale.US, "%.3f", result.noseOffset)
+                            : "no disponible")
                     + "\nIndicadores visuales orientativos: brillo "
                     + String.format(java.util.Locale.US, "%.1f/255", result.imageQuality.meanLuminance)
                     + " · contraste "
                     + String.format(java.util.Locale.US, "%.1f", result.imageQuality.luminanceStdDev)
                     + " · detalle "
                     + String.format(java.util.Locale.US, "%.1f", result.imageQuality.laplacianVariance)
-                    + "\n" + result.imageQuality.summary(),
+                    + "\n" + result.imageQuality.summary()
+                    + "\nRevisión de vista: " + orientationDescription(i, result.noseOffset),
                     13, 0xFFE1EDF4, false);
             item.setPadding(dp(14), dp(14), dp(14), dp(14));
             item.setBackgroundColor(0xFF111D29);
@@ -365,6 +376,22 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
             imageParams.topMargin = dp(6);
             resultList.addView(imageFrame, imageParams);
         }
+        ViewResult leftProfile = results.get(1);
+        ViewResult rightProfile = results.get(2);
+        boolean oppositeProfiles = ViewOrientationAssessor.profilesPointInOppositeImageDirections(
+                leftProfile.noseOffset, rightProfile.noseOffset);
+        TextView orientationReview = makeText(
+                oppositeProfiles
+                        ? "COMPROBACIÓN MULTIVISTA: las dos imágenes laterales muestran desplazamientos nasales opuestos en la proyección 2D. Esto solo respalda una revisión manual; no certifica el ángulo ni la identidad del lado."
+                        : "COMPROBACIÓN MULTIVISTA: no se pudo confirmar que los dos perfiles tengan desplazamientos nasales opuestos. Revisa las etiquetas y fotografías antes de usar estas vistas para conclusiones anatómicas.",
+                12, oppositeProfiles ? 0xFFB7C9D5 : 0xFFFFD18A, false);
+        orientationReview.setPadding(dp(13), dp(12), dp(13), dp(12));
+        orientationReview.setBackgroundColor(0xFF111D29);
+        LinearLayout.LayoutParams orientationParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        orientationParams.topMargin = dp(12);
+        resultList.addView(orientationReview, orientationParams);
+
         TextView scope = makeText(
                 "Este resultado contiene referencias faciales y orientación estimada. "
                 + "Todavía no es segmentación de vello, diseño automático de cejas ni medición en milímetros.",
@@ -394,6 +421,26 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                 11, 0xFF91A8B8, false);
         liveNote.setPadding(0, dp(10), 0, 0);
         resultList.addView(liveNote);
+    }
+
+    private String orientationDescription(int viewIndex, float offset) {
+        ViewOrientationAssessor.Classification classification = viewIndex == 0
+                ? ViewOrientationAssessor.classifyFront(offset)
+                : ViewOrientationAssessor.classifyProfile(offset);
+        switch (classification) {
+            case FRONT_CANDIDATE:
+                return "desplazamiento compatible con una vista frontal; estimación 2D, no prueba de pose";
+            case PROFILE_CANDIDATE:
+                return "desplazamiento compatible con un giro lateral; no equivale a grados de yaw";
+            case TOO_FRONTAL:
+                return viewIndex == 0
+                        ? "la nariz no queda dentro del margen frontal estimado"
+                        : "el giro lateral parece insuficiente";
+            case EXCESSIVE_TURN:
+                return "giro lateral aparente excesivo para esta comprobación";
+            default:
+                return "no evaluable: las anclas nasales/de mejilla no son fiables";
+        }
     }
 
     private void showFailure(String message) {
