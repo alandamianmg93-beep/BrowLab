@@ -635,7 +635,7 @@ public final class MainActivity extends ComponentActivity {
         firstTurnDelta = Double.NaN;
         scanViews = new JSONObject();
         latestFaceLandmarks = new ArrayList<>();
-        scanButton.setText("CAPTURAR VISTA FRONTAL · MANUAL");
+        scanButton.setText("GUARDAR VISTA FRONTAL · MANUAL");
         detailCaptureButton.setEnabled(false);
         statusText.setText("Registro multivista 1/3 · cámara trasera. El sistema guardará automáticamente al detectar 5 fotogramas estables. También puedes tocar el botón para intentar guardar la vista.");
         startCamera(CameraSelector.DEFAULT_BACK_CAMERA);
@@ -698,10 +698,10 @@ public final class MainActivity extends ComponentActivity {
             synchronized (recentLandmarkFrames) { recentLandmarkFrames.clear(); }
 
             if (scanStep == 1) {
-                scanButton.setText("CAPTURAR GIRO A · MANUAL");
+                scanButton.setText("GUARDAR GIRO A · MANUAL");
                 statusText.setText("Vista 1/3 registrada. Gira aproximadamente 45° hacia un lado y mantén la posición; la siguiente vista se guardará automáticamente cuando el seguimiento esté estable.");
             } else if (scanStep == 2) {
-                scanButton.setText("CAPTURAR GIRO B · MANUAL");
+                scanButton.setText("GUARDAR GIRO B · MANUAL");
                 statusText.setText("Vista 2/3 registrada. Gira hacia el lado contrario y mantén la posición; el sistema comprobará que sea una vista distinta.");
             } else {
                 finishFacialScan();
@@ -787,7 +787,7 @@ public final class MainActivity extends ComponentActivity {
             statusText.setText("Escaneo incompleto. Repite las capturas.");
             scanMode = false;
             mainHandler.removeCallbacks(scanProgressMonitor);
-            scanButton.setText("INICIAR ESCANEO MULTIVISTA");
+            scanButton.setText("REGISTRAR VISTAS DEL ROSTRO");
             detailCaptureButton.setEnabled(false);
             startCamera(CameraSelector.DEFAULT_FRONT_CAMERA);
             return;
@@ -946,7 +946,17 @@ public final class MainActivity extends ComponentActivity {
                 imageCapture = null;
                 activeCamera = null;
                 String detail = error.getClass().getSimpleName() + ": " + error.getMessage();
-                runOnUiThread(() -> statusText.setText("No se pudo abrir la cámara: " + detail));
+                runOnUiThread(() -> {
+                    if (requestId != cameraRequestId.get()) return;
+                    if (scanMode) {
+                        scanMode = false;
+                        mainHandler.removeCallbacks(scanProgressMonitor);
+                        scanButton.setText("REGISTRAR VISTAS DEL ROSTRO");
+                        synchronized (recentLandmarkFrames) { recentLandmarkFrames.clear(); }
+                    }
+                    statusText.setText("No se pudo abrir la cámara: " + detail
+                            + ". El registro multivista se detuvo y no guardó esta vista.");
+                });
             }
         }, ContextCompat.getMainExecutor(this));
     }
