@@ -107,10 +107,13 @@ public final class BrowPhotoOverlayView extends View {
                     top + normalized.y * bitmap.getHeight() * scale);
         }
 
-        PointF inner = point(INNER_EYE[side]);
-        PointF outer = point(OUTER_EYE[side]);
-        PointF ala = point(ALA[side]);
-        if (inner == null || outer == null || ala == null) return;
+        PointF innerRaw = point(INNER_EYE[side]);
+        PointF outerRaw = point(OUTER_EYE[side]);
+        PointF alaRaw = point(ALA[side]);
+        if (innerRaw == null || outerRaw == null || alaRaw == null) return;
+        PointF inner = map(innerRaw, left, top, scale);
+        PointF outer = map(outerRaw, left, top, scale);
+        PointF mappedAla = map(alaRaw, left, top, scale);
         float eyeY = (inner.y + outer.y) * 0.5f;
         float eyeSpan = Math.abs(inner.x - outer.x);
         if (eyeSpan < 1e-5f) return;
@@ -141,7 +144,6 @@ public final class BrowPhotoOverlayView extends View {
 
         PointF start = points[0];
         PointF tail = points[points.length - 1];
-        PointF mappedAla = map(ala, left, top, scale);
         canvas.drawLine(mappedAla.x, mappedAla.y, start.x, start.y, guidePaint);
         canvas.drawLine(mappedAla.x, mappedAla.y, tail.x, tail.y, guidePaint);
     }
