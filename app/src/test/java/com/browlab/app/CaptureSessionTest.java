@@ -64,6 +64,58 @@ public class CaptureSessionTest {
         assertFalse(session.isReadyForAnalysis());
     }
 
+    @Test public void snapshotRestoresUrisSourcesReviewStatesAndUnassessedScores() {
+        CaptureSession original = new CaptureSession();
+        original.putUnassessed(CaptureSession.View.FRONT, "content://front?x=1&y=two",
+                CaptureSession.Source.GALLERY_PHOTO, "visual indicators · revisión");
+        original.accept(CaptureSession.View.FRONT);
+        original.putUnassessed(CaptureSession.View.LEFT, "file:///data/user/0/app/left.jpg",
+                CaptureSession.Source.VIDEO_FRAME, "frame note");
+        original.reject(CaptureSession.View.LEFT, "manual rejection");
+        original.put(CaptureSession.View.RIGHT, "content://right",
+                CaptureSession.Source.PHONE_CAMERA, 0.91f, "sharp");
+        original.accept(CaptureSession.View.RIGHT);
+
+        CaptureSession restored = new CaptureSession();
+        restored.restoreSnapshot(original.toSnapshot());
+
+        assertEquals("content://front?x=1&y=two",
+                restored.get(CaptureSession.View.FRONT).uri);
+        assertFalse(restored.get(CaptureSession.View.FRONT).qualityAssessed);
+        assertEquals(-1f, restored.get(CaptureSession.View.FRONT).qualityScore, 0f);
+        assertEquals(CaptureSession.State.ACCEPTED, restored.getState(CaptureSession.View.FRONT));
+        assertEquals("visual indicators · revisión",
+                restored.get(CaptureSession.View.FRONT).qualityNote);
+        assertEquals(CaptureSession.Source.VIDEO_FRAME,
+                restored.get(CaptureSession.View.LEFT).source);
+        assertEquals(CaptureSession.State.REJECTED, restored.getState(CaptureSession.View.LEFT));
+        assertEquals(CaptureSession.State.ACCEPTED, restored.getState(CaptureSession.View.RIGHT));
+        assertTrue(restored.isReadyForAnalysis() == false);
+    }
+
+    @Test public void snapshotPreservesEmptyViews() {
+        CaptureSession original = new CaptureSession();
+        original.putUnassessed(CaptureSession.View.FRONT, "content://front",
+                CaptureSession.Source.PHONE_CAMERA, "review");
+        CaptureSession restored = new CaptureSession();
+        restored.restoreSnapshot(original.toSnapshot());
+        assertEquals(CaptureSession.State.NEEDS_REVIEW,
+                restored.getState(CaptureSession.View.FRONT));
+        assertEquals(CaptureSession.State.EMPTY, restored.getState(CaptureSession.View.LEFT));
+        assertEquals(CaptureSession.State.EMPTY, restored.getState(CaptureSession.View.RIGHT));
+    }
+
+    @Test public void invalidSnapshotDoesNotPartiallyModifyCurrentSession() {
+        CaptureSession session = acceptedSession();
+        String before = session.toSnapshot();
+        try {
+            session.restoreSnapshot("BROWLAB_CAPTURE_SESSION_V1\\nEMPTY\\tFRONT\\nBAD\\tLEFT\\n");
+            fail("Malformed snapshot must fail.");
+        } catch (IllegalArgumentException expected) {
+            assertEquals(before, session.toSnapshot());
+        }
+    }
+
     @Test public void videoChoosesBestCandidateButDoesNotAutoAcceptIt() {
         CaptureSession session = new CaptureSession();
         session.addVideoCandidate(new CaptureSession.VideoCandidate(
