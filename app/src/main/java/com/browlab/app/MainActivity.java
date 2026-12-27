@@ -8,6 +8,8 @@ import android.graphics.PointF;
 import android.util.Rational;
 import android.graphics.Matrix;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
@@ -115,7 +117,38 @@ public final class MainActivity extends ComponentActivity {
     private boolean showPoints = true;
     private volatile List<float[]> latestFaceLandmarks = new ArrayList<>();
     private final ArrayDeque<List<float[]>> recentLandmarkFrames = new ArrayDeque<>();
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private long lastAutomaticScanAttemptMs = 0L;
     private boolean scanMode = false;
+    private final Runnable scanProgressMonitor = new Runnable() {
+        @Override public void run() {
+            if (!scanMode || isFinishing() || isDestroyed()) return;
+
+            int frameCount;
+            synchronized (recentLandmarkFrames) {
+                frameCount = recentLandmarkFrames.size();
+            }
+            if (activeCamera == null) {
+                statusText.setText("Escaneo " + (scanStep + 1) + "/3 · preparando cámara trasera…");
+            } else if (frameCount < 5) {
+                statusText.setText("Escaneo " + (scanStep + 1) + "/3 · buscando rostro y estabilidad ("
+                        + frameCount + "/5 fotogramas). Mantén el rostro visible.");
+            } else {
+                long now = SystemClock.uptimeMillis();
+                if (now - lastAutomaticScanAttemptMs >= 1200L) {
+                    lastAutomaticScanAttemptMs = now;
+                    if (stableLandmarkSnapshot() != null) {
+                        captureScanView();
+                    } else {
+                        statusText.setText("Escaneo " + (scanStep + 1)
+                                + "/3 · estabilizando seguimiento facial…");
+                    }
+                }
+            }
+
+            if (scanMode) mainHandler.postDelayed(this, 250L);
+        }
+    };
     private int scanStep = 0;
     private double frontalNoseOffset = Double.NaN;
     private double firstTurnDelta = Double.NaN;
@@ -530,7 +563,8 @@ public final class MainActivity extends ComponentActivity {
                 if (frameTransform.cameraRequestId != cameraRequestId.get()
                         || frameTransform.previewTransformVersion != previewTransformVersion.get()) return;
                 overlayView.setFaceMappedToPreview(points);
-                if (!scanMode) statusText.setText("Rostro detectado · Guías faciales en tiempo real");
+                if (!scanMode) statusText.setText(
+                        "Rostro detectado · contorno facial preliminar; vello aún no segmentado");
             });
         } finally {
             input.close();
@@ -538,23 +572,26 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void beginFacialScan() {
+        mainHandler.removeCallbacks(scanProgressMonitor);
         scanMode = true;
         scanStep = 0;
+        lastAutomaticScanAttemptMs = 0L;
         synchronized (recentLandmarkFrames) { recentLandmarkFrames.clear(); }
         frontalNoseOffset = Double.NaN;
         firstTurnDelta = Double.NaN;
         scanViews = new JSONObject();
         latestFaceLandmarks = new ArrayList<>();
-        scanButton.setText("CAPTURAR: ROSTRO FRONTAL");
+        scanButton.setText("CAPTURAR VISTA FRONTAL · MANUAL");
         detailCaptureButton.setEnabled(false);
-        statusText.setText("Escaneo 1/3 · Usa la cámara trasera y mira de frente.");
+        statusText.setText("Registro multivista 1/3 · cámara trasera. El sistema guardará automáticamente al detectar 5 fotogramas estables. También puedes tocar el botón para intentar guardar la vista.");
         startCamera(CameraSelector.DEFAULT_BACK_CAMERA);
+        mainHandler.postDelayed(scanProgressMonitor, 350L);
     }
 
     private void captureScanView() {
         List<float[]> face = stableLandmarkSnapshot();
         if (face == null || face.size() < 455) {
-            statusText.setText("Estoy analizando el vídeo en vivo. Mantén la cabeza quieta un instante y vuelve a capturar.");
+            statusText.setText("Aún no hay 5 fotogramas estables. Mantén el rostro visible y quieto; todavía no se ha guardado esta vista.");
             return;
         }
 
@@ -607,11 +644,11 @@ public final class MainActivity extends ComponentActivity {
             synchronized (recentLandmarkFrames) { recentLandmarkFrames.clear(); }
 
             if (scanStep == 1) {
-                scanButton.setText("CAPTURAR: GIRO A UN LADO");
-                statusText.setText("Vista frontal guardada. Gira la cabeza aproximadamente 45° hacia un lado.");
+                scanButton.setText("CAPTURAR GIRO A · MANUAL");
+                statusText.setText("Vista 1/3 registrada. Gira aproximadamente 45° hacia un lado y mantén la posición; la siguiente vista se guardará automáticamente cuando el seguimiento esté estable.");
             } else if (scanStep == 2) {
-                scanButton.setText("CAPTURAR: LADO CONTRARIO");
-                statusText.setText("Primer giro validado. Ahora gira aproximadamente 45° hacia el lado contrario.");
+                scanButton.setText("CAPTURAR GIRO B · MANUAL");
+                statusText.setText("Vista 2/3 registrada. Gira hacia el lado contrario y mantén la posición; el sistema comprobará que sea una vista distinta.");
             } else {
                 finishFacialScan();
             }
@@ -648,7 +685,7 @@ public final class MainActivity extends ComponentActivity {
             variance += delta * delta;
         }
         double standardDeviation = Math.sqrt(variance / frames.size());
-        if (standardDeviation > 0.025d) return null;
+        if (standardDeviation > 0.035d) return null;
 
         List<float[]> averaged = new ArrayList<>(pointCount);
         for (int pointIndex = 0; pointIndex < pointCount; pointIndex++) {
@@ -689,35 +726,58 @@ public final class MainActivity extends ComponentActivity {
         if (front == null || front.length() <= 454) {
             statusText.setText("Escaneo incompleto. Repite las capturas.");
             scanMode = false;
-            scanButton.setText("ESCANEAR PERFIL");
-            detailCaptureButton.setEnabled(true);
+            mainHandler.removeCallbacks(scanProgressMonitor);
+            scanButton.setText("INICIAR ESCANEO MULTIVISTA");
+            detailCaptureButton.setEnabled(false);
             startCamera(CameraSelector.DEFAULT_FRONT_CAMERA);
             return;
         }
         double faceWidth = distance2d(front.getJSONArray(234), front.getJSONArray(454));
         double faceHeight = distance2d(front.getJSONArray(10), front.getJSONArray(152));
+        JSONArray turnB = scanViews.optJSONArray("turnB");
+        double turnBOffsetDelta = Double.NaN;
+        if (turnB != null && turnB.length() > 454) {
+            turnBOffsetDelta = noseOffsetJson(turnB) - frontalNoseOffset;
+        }
         measurements.put("faceWidthNormalized", faceWidth);
         measurements.put("faceHeightNormalized", faceHeight);
         measurements.put("faceHeightWidthRatio", faceWidth > 0d ? faceHeight / faceWidth : 0d);
         measurements.put("frontalNoseOffsetMagnitude", Math.abs(frontalNoseOffset));
         measurements.put("turnAOffsetDeltaMagnitude", Math.abs(firstTurnDelta));
+        measurements.put("turnBOffsetDeltaMagnitude",
+                Double.isFinite(turnBOffsetDelta) ? Math.abs(turnBOffsetDelta) : 0d);
+        measurements.put("turnDirectionsOpposite",
+                Double.isFinite(turnBOffsetDelta) && turnBOffsetDelta * firstTurnDelta < 0d ? 1d : 0d);
+        measurements.put("scanIsMetric3d", 0d);
 
         JSONObject profile = new JSONObject();
         profile.put("views", scanViews);
         profile.put("measurements", measurements);
         boolean saved = FacialProfileStore.save(this, profile);
         scanMode = false;
-        scanButton.setText("ESCANEAR PERFIL");
+        mainHandler.removeCallbacks(scanProgressMonitor);
+        scanButton.setText("INICIAR ESCANEO MULTIVISTA");
         detailCaptureButton.setEnabled(false);
         startCamera(CameraSelector.DEFAULT_FRONT_CAMERA);
         statusText.setText(saved
-                ? "Perfil geométrico guardado en este teléfono. Las imágenes no se almacenaron."
-                : "No se pudo guardar el perfil. Repite el escaneo con el rostro bien iluminado.");
+                ? "Perfil multivista guardado. Contiene landmarks 2D y profundidad estimada; no es reconstrucción 3D métrica. No se guardaron imágenes ni vídeo."
+                : "No se pudo guardar el perfil multivista. Revisa la iluminación y repite el escaneo.");
     }
 
     private double distance2d(JSONArray first, JSONArray second) throws JSONException {
         return Math.hypot(first.getDouble(0) - second.getDouble(0),
                 first.getDouble(1) - second.getDouble(1));
+    }
+
+    private double noseOffsetJson(JSONArray face) throws JSONException {
+        if (face == null || face.length() <= 454) return Double.NaN;
+        JSONArray nose = face.getJSONArray(1);
+        JSONArray leftCheek = face.getJSONArray(234);
+        JSONArray rightCheek = face.getJSONArray(454);
+        double width = Math.abs(rightCheek.getDouble(0) - leftCheek.getDouble(0));
+        if (width < 0.05d) return Double.NaN;
+        double midpoint = (leftCheek.getDouble(0) + rightCheek.getDouble(0)) / 2d;
+        return (nose.getDouble(0) - midpoint) / width;
     }
 
     private void startCamera(CameraSelector selector) {
@@ -835,7 +895,9 @@ public final class MainActivity extends ComponentActivity {
         if (scanMode) {
             scanMode = false;
             scanStep = 0;
-            scanButton.setText("INICIAR ESCANEO FACIAL");
+            mainHandler.removeCallbacks(scanProgressMonitor);
+            synchronized (recentLandmarkFrames) { recentLandmarkFrames.clear(); }
+            scanButton.setText("INICIAR ESCANEO MULTIVISTA");
             statusText.setText("Escaneo cancelado. Cambiando cámara…");
         }
         if (screenFlashActive) endScreenFlash();
@@ -1078,6 +1140,7 @@ public final class MainActivity extends ComponentActivity {
     protected void onDestroy() {
         if (screenFlashActive) endScreenFlash();
         if (cameraProvider != null) cameraProvider.unbindAll();
+        mainHandler.removeCallbacks(scanProgressMonitor);
         frameTransforms.clear();
         if (faceLandmarker != null) faceLandmarker.close();
         Bitmap capture = lastBrowCapture;
