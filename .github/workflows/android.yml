@@ -68,7 +68,7 @@ jobs:
             echo "BROWLAB_SIGNING_KEY_ALIAS=$BROWLAB_SIGNING_KEY_ALIAS" >> "$GITHUB_ENV"
             echo "BROWLAB_SIGNING_KEY_PASSWORD=$BROWLAB_SIGNING_KEY_PASSWORD" >> "$GITHUB_ENV"
             echo "BROWLAB_SIGNING_MODE=stable" >> "$GITHUB_ENV"
-            FINGERPRINT=$(keytool -list -v -keystore "$KEYSTORE_PATH" -storepass "$BROWLAB_SIGNING_STORE_PASSWORD" -alias "$BROWLAB_SIGNING_KEY_ALIAS" | awk -F': ' '/SHA256:/{print $2; exit}')
+            FINGERPRINT=$(keytool -list -v -keystore "$KEYSTORE_PATH" -storepass "$BROWLAB_SIGNING_STORE_PASSWORD" -alias "$BROWLAB_SIGNING_KEY_ALIAS" | awk -F': ' '/SHA256:/{gsub(":","",$2); print tolower($2); exit}')
             echo "BROWLAB_SIGNING_CERT_SHA256=$FINGERPRINT" >> "$GITHUB_ENV"
             echo "Persistent BrowLab debug signing key configured."
           else
@@ -84,7 +84,14 @@ jobs:
         run: |
           APK="app/build/outputs/apk/debug/app-debug.apk"
           test -s "$APK"
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$APK"
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          "$APKSIGNER" verify --verbose "$APK"
+          ACTUAL_CERT_SHA256=$("$APKSIGNER" verify --print-certs "$APK" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/{gsub(":","",$2); print tolower($2); exit}')
+          test -n "$ACTUAL_CERT_SHA256"
+          if [[ "${BROWLAB_SIGNING_MODE:-ephemeral}" == "stable" && "$ACTUAL_CERT_SHA256" != "${BROWLAB_SIGNING_CERT_SHA256:-}" ]]; then
+            echo "::error::APK signing certificate does not match the configured persistent key."
+            exit 1
+          fi
           mkdir -p app/build/outputs/apk/debug
           {
             echo "BrowLab build"
@@ -94,7 +101,7 @@ jobs:
             echo "version_code=3"
             echo "version_name=0.3.0-debug"
             echo "signing_mode=${BROWLAB_SIGNING_MODE:-unknown}"
-            echo "certificate_sha256=${BROWLAB_SIGNING_CERT_SHA256:-unknown}"
+            echo "certificate_sha256=$ACTUAL_CERT_SHA256"
             echo "note=This multiview scan stores normalized landmarks; it is not metric 3D reconstruction."
           } > app/build/outputs/apk/debug/BrowLab-build-info.txt
           ls -lh "$APK" app/build/outputs/apk/debug/BrowLab-build-info.txt
