@@ -65,6 +65,16 @@ public class NaturalBrowContourTest {
         assertTrue(result[2]>0);
         assertTrue(result[7]<0);
     }
+    @Test public void rationaleDescribesObservedCurve() {
+        BrowReference eye=new BrowReference(300,300,400,300);
+        float[][] p=points(eye);
+        NaturalBrowContour curve=NaturalBrowContour.fit(eye,p[0],p[1]);
+        assertNotNull(curve);
+        String explanation=BrowDesignRationale.explain(curve);
+        assertTrue(explanation.contains("arco"));
+        assertTrue(explanation.contains("cuerpo"));
+        assertTrue(BrowDesignRationale.explain(null).contains("No se pudo"));
+    }
     @Test public void handoffIsSingleUseAndDefensive() {
         float[] a=new float[20]; a[3]=.1f;
         BrowDesignHandoff.publish(a); a[3]=0;

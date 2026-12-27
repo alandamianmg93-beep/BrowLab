@@ -258,6 +258,34 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         }
     }
 
+    private String individualRationale(ViewResult front, float[] offsets) {
+        StringBuilder description=new StringBuilder();
+        for(int side=0;side<2;side++) {
+            Bitmap image=front.previewBitmap;
+            JSONArray inner=front.points.optJSONArray(BrowReference.INNER[side]);
+            JSONArray outer=front.points.optJSONArray(BrowReference.OUTER[side]);
+            if(inner==null || outer==null) continue;
+            BrowReference eye=new BrowReference((float)inner.optDouble(0)*image.getWidth(),
+                    (float)inner.optDouble(1)*image.getHeight(),
+                    (float)outer.optDouble(0)*image.getWidth(),
+                    (float)outer.optDouble(1)*image.getHeight());
+            float[] x=new float[10],y=new float[10];
+            boolean complete=true;
+            for(int j=0;j<10;j++) {
+                JSONArray point=front.points.optJSONArray(BrowReference.CHAINS[side][j]);
+                if(point==null) { complete=false; break; }
+                float offset=offsets==null?0:offsets[side*10+j];
+                x[j]=(float)point.optDouble(0)*image.getWidth()+eye.projectX(0,offset);
+                y[j]=(float)point.optDouble(1)*image.getHeight()+eye.projectY(0,offset);
+            }
+            if(complete) {
+                description.append("\nCeja ").append(side==0?"A":"B").append(": ")
+                        .append(BrowDesignRationale.explain(NaturalBrowContour.fit(eye,x,y)));
+            }
+        }
+        return description.toString();
+    }
+
     private float[] estimateBrowProposal(ViewResult front) {
         Bitmap image=front.previewBitmap;
         float[] out=new float[20];
@@ -516,7 +544,8 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                 TextView rationale=makeText(proposedOffsets!=null
                         ? "PROPUESTA · Natural y conservadora\nSe conservan el nacimiento, la dirección del arco y la longitud de cada ceja. "
                           + "El ancho central se ajusta al contraste visible de tu fotografía. La cola se afina y el comienzo se redondea; no se impone una plantilla idéntica a ambos lados. "
-                          + "Comprueba el resultado sobre el vello real: contraste no equivale a segmentación."
+                          + individualRationale(result,proposedOffsets)
+                          + "\nComprueba el resultado sobre el vello real: contraste no equivale a segmentación."
                         : "No hay suficiente evidencia visual en ambas cejas para ajustar el contorno al vello. "
                           + "Se muestra únicamente una referencia suave. Prueba otra foto frontal con luz uniforme, sin sombras ni maquillaje.",
                         13,0xFFD7E2EA,false);
