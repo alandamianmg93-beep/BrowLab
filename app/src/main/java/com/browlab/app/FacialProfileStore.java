@@ -8,6 +8,8 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.Iterator;
+import java.io.IOException;
+import java.security.GeneralSecurityException;
 
 /**
  * Stores only normalized facial landmarks, numeric measurements and optional
@@ -39,10 +41,12 @@ public final class FacialProfileStore {
             envelope.put("schemaVersion", SCHEMA_VERSION);
             envelope.put("savedAtEpochMs", System.currentTimeMillis());
             envelope.put("profile", derivedProfile);
+            String encrypted = ProfileCrypto.encrypt(
+                    envelope.toString(), ProfileKeyStore.getOrCreateKey());
             return preferences(context).edit()
-                    .putString(PROFILE_KEY, envelope.toString())
+                    .putString(PROFILE_KEY, encrypted)
                     .commit();
-        } catch (JSONException exception) {
+        } catch (JSONException | GeneralSecurityException | IOException | IllegalArgumentException exception) {
             return false;
         }
     }
@@ -131,20 +135,30 @@ public final class FacialProfileStore {
     /** Returns the saved derived profile, or null when no valid profile exists. */
     public static JSONObject load(Context context) {
         if (context == null) return null;
-        String raw = preferences(context).getString(PROFILE_KEY, null);
+        SharedPreferences prefs = preferences(context);
+        String raw = prefs.getString(PROFILE_KEY, null);
         if (raw == null || raw.isEmpty()) return null;
+        boolean encrypted = ProfileCrypto.isEncryptedEnvelope(raw);
         try {
-            JSONObject envelope = new JSONObject(raw);
+            String json = encrypted
+                    ? ProfileCrypto.decrypt(raw, ProfileKeyStore.getOrCreateKey())
+                    : raw;
+            JSONObject envelope = new JSONObject(json);
             int schemaVersion = envelope.optInt("schemaVersion", -1);
             JSONObject profile = envelope.optJSONObject("profile");
-            if (schemaVersion == LEGACY_SCHEMA_VERSION) {
-                return isValidLegacyProfile(profile) ? profile : null;
+            boolean valid = schemaVersion == LEGACY_SCHEMA_VERSION
+                    ? isValidLegacyProfile(profile)
+                    : schemaVersion == SCHEMA_VERSION && isValidProfileV2(profile);
+            if (!valid) return null;
+
+            // Migrate previously valid plaintext profiles in place. If encryption
+            // cannot be completed, do not expose the unencrypted profile to callers.
+            if (!encrypted) {
+                String migrated = ProfileCrypto.encrypt(json, ProfileKeyStore.getOrCreateKey());
+                if (!prefs.edit().putString(PROFILE_KEY, migrated).commit()) return null;
             }
-            if (schemaVersion == SCHEMA_VERSION) {
-                return isValidProfileV2(profile) ? profile : null;
-            }
-            return null;
-        } catch (JSONException exception) {
+            return profile;
+        } catch (JSONException | GeneralSecurityException | IOException | IllegalArgumentException exception) {
             return null;
         }
     }
@@ -156,7 +170,12 @@ public final class FacialProfileStore {
     /** Permanently removes the locally stored facial profile. */
     public static boolean delete(Context context) {
         if (context == null) return false;
-        return preferences(context).edit().remove(PROFILE_KEY).commit();
+        boolean removed = preferences(context).edit().remove(PROFILE_KEY).commit();
+        try {
+            return ProfileKeyStore.deleteKey() && removed;
+        } catch (GeneralSecurityException | IOException exception) {
+            return false;
+        }
     }
 
     private static SharedPreferences preferences(Context context) {
