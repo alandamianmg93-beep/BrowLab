@@ -160,6 +160,8 @@ public final class MainActivity extends ComponentActivity {
     private JSONObject scanViews = new JSONObject();
     private JSONObject scanPoseMatrices = new JSONObject();
     private Button scanButton;
+    private View controlsPanel;
+    private Button controlsToggleButton;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -285,6 +287,7 @@ public final class MainActivity extends ComponentActivity {
             } else {
                 captureScanView();
             }
+            setControlsExpanded(false);
         });
 
         LinearLayout toolsRow = new LinearLayout(this);
@@ -411,11 +414,30 @@ public final class MainActivity extends ComponentActivity {
         noteParams.topMargin = dp(9);
         bottomPanel.addView(note, noteParams);
 
+        // Keep the camera/face as the primary surface. The full tool panel is
+        // opened on demand and constrained to a scrollable portion of the screen.
+        ScrollView controlsScroll = new ScrollView(this);
+        controlsScroll.setFillViewport(false);
+        controlsScroll.setClipToPadding(false);
+        controlsScroll.addView(bottomPanel, new ScrollView.LayoutParams(
+                ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
+        int panelMaxHeight = Math.round(getResources().getDisplayMetrics().heightPixels * 0.58f);
         FrameLayout.LayoutParams bottomParams = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM);
-        bottomParams.setMargins(dp(10), 0, dp(10), dp(10));
-        root.addView(bottomPanel, bottomParams);
+                FrameLayout.LayoutParams.MATCH_PARENT, panelMaxHeight, Gravity.BOTTOM);
+        bottomParams.setMargins(dp(10), dp(8), dp(10), dp(62));
+        controlsScroll.setVisibility(View.GONE);
+        controlsPanel = controlsScroll;
+        root.addView(controlsScroll, bottomParams);
+
+        controlsToggleButton = makeButton("CONTROLES  +");
+        controlsToggleButton.setTextSize(11);
+        controlsToggleButton.setBackground(panelBackground(0xE610202D, 0xAA39D9E8, 18));
+        controlsToggleButton.setOnClickListener(v ->
+                setControlsExpanded(controlsPanel.getVisibility() != View.VISIBLE));
+        FrameLayout.LayoutParams toggleParams = new FrameLayout.LayoutParams(
+                dp(156), dp(46), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        toggleParams.setMargins(0, 0, 0, dp(10));
+        root.addView(controlsToggleButton, toggleParams);
 
         screenFlashView = new View(this);
         screenFlashView.setBackgroundColor(Color.WHITE);
@@ -425,6 +447,12 @@ public final class MainActivity extends ComponentActivity {
         root.addView(screenFlashView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(root);
+    }
+
+    private void setControlsExpanded(boolean expanded) {
+        if (controlsPanel == null || controlsToggleButton == null) return;
+        controlsPanel.setVisibility(expanded ? View.VISIBLE : View.GONE);
+        controlsToggleButton.setText(expanded ? "OCULTAR  -" : "CONTROLES  +");
     }
 
     private void refreshPreviewOutputTransform() {
