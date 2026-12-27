@@ -5,6 +5,7 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PointF;
+import android.graphics.DashPathEffect;
 import android.util.AttributeSet;
 import android.view.MotionEvent;
 import android.view.View;
@@ -30,6 +31,7 @@ public final class BrowOverlayView extends View {
     private final Paint pointPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pointBorder = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint anchorPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint visagismPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private Map<Integer, PointF> landmarks = new HashMap<>();
     private final Map<Integer, PointF> adjustments = new HashMap<>();
     private boolean showContours = true, showPoints = true, mirrored = true;
@@ -59,6 +61,10 @@ public final class BrowOverlayView extends View {
         anchorPaint.setStyle(Paint.Style.STROKE);
         anchorPaint.setStrokeWidth(dp(1.5f));
         anchorPaint.setColor(0xFFFFD166);
+        visagismPaint.setStyle(Paint.Style.STROKE);
+        visagismPaint.setStrokeWidth(dp(1.15f));
+        visagismPaint.setColor(0xCCFFD166);
+        visagismPaint.setPathEffect(new DashPathEffect(new float[]{dp(5), dp(4)}, 0));
         updatePaints();
     }
 
@@ -99,11 +105,12 @@ public final class BrowOverlayView extends View {
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
         if (landmarks.isEmpty()) return;
-        drawBrow(canvas, BROW_A);
-        drawBrow(canvas, BROW_B);
+        drawBrow(canvas, BROW_A, 98, 133, 33);
+        drawBrow(canvas, BROW_B, 327, 362, 263);
+        drawMidline(canvas);
     }
 
-    private void drawBrow(Canvas canvas, int[] indices) {
+    private void drawBrow(Canvas canvas, int[] indices, int alaIndex, int innerEyeIndex, int outerEyeIndex) {
         PointF[] points = new PointF[indices.length];
         for (int i=0;i<indices.length;i++) {
             PointF p = landmarks.get(indices[i]);
@@ -125,6 +132,30 @@ public final class BrowOverlayView extends View {
                 if (i==0 || i==4 || i==9) canvas.drawCircle(p.x,p.y,radius+dp(3.4f),anchorPaint);
             }
         }
+    }
+
+    private void drawVisagismLines(Canvas canvas, PointF[] brow, int alaIndex,
+                                    int innerEyeIndex, int outerEyeIndex) {
+        PointF ala = landmarks.get(alaIndex);
+        PointF inner = landmarks.get(innerEyeIndex);
+        PointF outer = landmarks.get(outerEyeIndex);
+        if (ala == null || inner == null || outer == null || brow.length < 10) return;
+        // Classical brow mapping references: nasal wing -> inner canthus (start)
+        // and nasal wing -> outer canthus (tail). The arch is the upper contour apex.
+        PointF start = brow[0], arch = brow[4], tail = brow[9];
+        canvas.drawLine(ala.x, ala.y, start.x, start.y, visagismPaint);
+        canvas.drawLine(ala.x, ala.y, tail.x, tail.y, visagismPaint);
+        canvas.drawLine(start.x, start.y, arch.x, arch.y, visagismPaint);
+        canvas.drawLine(arch.x, arch.y, tail.x, tail.y, visagismPaint);
+    }
+
+    private void drawMidline(Canvas canvas) {
+        PointF nose = landmarks.get(1);
+        PointF left = landmarks.get(133), right = landmarks.get(362);
+        if (nose == null || left == null || right == null) return;
+        float axis = (left.x + right.x) * 0.5f;
+        canvas.drawLine(axis, Math.min(nose.y, left.y) - dp(18),
+                axis, Math.max(left.y, right.y) + dp(16), visagismPaint);
     }
 
     private Path smooth(PointF[] p) {
@@ -178,14 +209,15 @@ public final class BrowOverlayView extends View {
 
     private int findNearest(float x,float y,float maxDistance) {
         int best=-1; float bestD=maxDistance;
-        for(int index: BROW_A) best=check(index,x,y,bestD,best);
-        if(best!=-1) bestD=distance(landmarks.get(best),x,y);
-        for(int index: BROW_B) best=check(index,x,y,bestD,best);
+        for(int index: BROW_A) {
+            float d=distance(landmarks.get(index),x,y);
+            if(d<bestD){bestD=d;best=index;}
+        }
+        for(int index: BROW_B) {
+            float d=distance(landmarks.get(index),x,y);
+            if(d<bestD){bestD=d;best=index;}
+        }
         return best;
-    }
-    private int check(int index,float x,float y,float limit,int current) {
-        PointF p=landmarks.get(index); if(p==null)return current;
-        float d=distance(p,x,y); return d<limit ? index : current;
     }
     private float distance(PointF p,float x,float y){return p==null?Float.MAX_VALUE:(float)Math.hypot(p.x-x,p.y-y);}
     private int pairedIndex(int index){for(int[] pair:PAIRS){if(pair[0]==index)return pair[1];if(pair[1]==index)return pair[0];}return -1;}
