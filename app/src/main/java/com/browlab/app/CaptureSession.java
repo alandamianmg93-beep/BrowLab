@@ -21,14 +21,16 @@ public final class CaptureSession {
         public final String uri;
         public final Source source;
         public final float qualityScore;
+        public final boolean qualityAssessed;
         public final State state;
         public final String qualityNote;
 
         private ImageEntry(String uri, Source source, float qualityScore,
-                           State state, String qualityNote) {
+                           boolean qualityAssessed, State state, String qualityNote) {
             this.uri = uri;
             this.source = source;
             this.qualityScore = qualityScore;
+            this.qualityAssessed = qualityAssessed;
             this.state = state;
             this.qualityNote = qualityNote == null ? "" : qualityNote;
         }
@@ -75,7 +77,17 @@ public final class CaptureSession {
             throw new IllegalArgumentException("qualityScore");
         }
         State state = qualityScore >= MIN_QUALITY_SCORE ? State.NEEDS_REVIEW : State.REJECTED;
-        entries.put(view, new ImageEntry(uri, source, qualityScore, state, qualityNote));
+        entries.put(view, new ImageEntry(uri, source, qualityScore, true, state, qualityNote));
+    }
+
+    /**
+     * Adds a capture whose quality has not yet been measured. It must remain
+     * reviewable, not be assigned a fabricated score or auto-rejected.
+     */
+    public synchronized void putUnassessed(View view, String uri, Source source, String note) {
+        if (view == null || source == null) throw new IllegalArgumentException("view/source");
+        if (uri == null || uri.trim().isEmpty()) throw new IllegalArgumentException("uri");
+        entries.put(view, new ImageEntry(uri, source, -1f, false, State.NEEDS_REVIEW, note));
     }
 
     public synchronized void accept(View view) {
@@ -85,14 +97,14 @@ public final class CaptureSession {
             throw new IllegalStateException("Image quality is below the acceptance threshold");
         }
         entries.put(view, new ImageEntry(entry.uri, entry.source, entry.qualityScore,
-                State.ACCEPTED, entry.qualityNote));
+                entry.qualityAssessed, State.ACCEPTED, entry.qualityNote));
     }
 
     public synchronized void reject(View view, String reason) {
         ImageEntry entry = entries.get(view);
         if (entry == null) throw new IllegalStateException("No image for " + view);
         entries.put(view, new ImageEntry(entry.uri, entry.source, entry.qualityScore,
-                State.REJECTED, reason));
+                entry.qualityAssessed, State.REJECTED, reason));
     }
 
     public synchronized ImageEntry get(View view) {
