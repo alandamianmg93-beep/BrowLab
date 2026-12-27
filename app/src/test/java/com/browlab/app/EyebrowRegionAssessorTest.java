@@ -28,6 +28,7 @@ public class EyebrowRegionAssessorTest {
         int[] chain = {70, 63, 105};
         points[70] = new float[]{0.4f, 0.3f, 0f};
         points[63] = new float[]{0.5f, 0.3f, 0f};
+        points[105] = null;
         assertNull(EyebrowRegionAssessor.compute(points, chain, 1000, 1000));
         points[105] = new float[]{Float.NaN, 0.3f, 0f};
         assertNull(EyebrowRegionAssessor.compute(points, chain, 1000, 1000));
