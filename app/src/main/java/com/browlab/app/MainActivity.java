@@ -274,7 +274,7 @@ public final class MainActivity extends ComponentActivity {
             pointsButton.setText(showPoints ? "PUNTOS  ON" : "PUNTOS  OFF");
             overlayView.setShowPoints(showPoints);
         });
-        LinearLayout pointsParams = new LinearLayout.LayoutParams(0,
+        LinearLayout.LayoutParams pointsParams = new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.MATCH_PARENT, 1f);
         pointsParams.leftMargin = dp(8);
         editRow.addView(pointsButton, pointsParams);
@@ -285,7 +285,7 @@ public final class MainActivity extends ComponentActivity {
             statusText.setText(deleted ? "Perfil facial eliminado de este dispositivo."
                     : "No se pudo eliminar el perfil facial.");
         });
-        LinearLayout deleteParams = new LinearLayout.LayoutParams(0,
+        LinearLayout.LayoutParams deleteParams = new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.MATCH_PARENT, 1f);
         deleteParams.leftMargin = dp(8);
         editRow.addView(deleteProfileButton, deleteParams);
