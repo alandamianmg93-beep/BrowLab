@@ -17,18 +17,12 @@ public class ProfileCryptoTest {
 
     @Test public void encryptsAndDecryptsUtf8ProfileEnvelope() throws Exception {
         String plain = "{\"nombre\":\"ceja izquierda\",\"medida\":0.428}";
-        String encrypted = ProfileCrypto.encrypt(plain, newKey());
+        SecretKey key = newKey();
+        String encrypted = ProfileCrypto.encrypt(plain, key);
         assertTrue(ProfileCrypto.isEncryptedEnvelope(encrypted));
         assertFalse(encrypted.contains("ceja izquierda"));
-        assertEquals(plain, ProfileCrypto.decrypt(encrypted, extractTestKey(encrypted, plain)));
+        assertEquals(plain, ProfileCrypto.decrypt(encrypted, key));
     }
-
-    private SecretKey extractTestKey(String ignoredEnvelope, String ignoredPlain) throws Exception {
-        // This helper is replaced by the explicit-key round-trip test below.
-        return keyForRoundTrip;
-    }
-
-    private SecretKey keyForRoundTrip;
 
     @Test public void roundTripUsesTheSameKeyAndRandomIv() throws Exception {
         SecretKey key = newKey();
