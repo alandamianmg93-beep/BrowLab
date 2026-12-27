@@ -272,7 +272,7 @@ public final class MainActivity extends ComponentActivity {
         statusText.setPadding(0, dp(7), 0, dp(12));
         bottomPanel.addView(statusText);
 
-        scanButton = makeButton("INICIAR ESCANEO FACIAL");
+        scanButton = makeButton("REGISTRAR VISTAS DEL ROSTRO");
         scanButton.setTextSize(13);
         scanButton.setTypeface(null, android.graphics.Typeface.BOLD);
         scanButton.setTextColor(Color.rgb(4, 17, 25));
@@ -840,7 +840,7 @@ public final class MainActivity extends ComponentActivity {
         boolean saved = FacialProfileStore.save(this, profile);
         scanMode = false;
         mainHandler.removeCallbacks(scanProgressMonitor);
-        scanButton.setText("INICIAR ESCANEO MULTIVISTA");
+        scanButton.setText("REGISTRAR VISTAS DEL ROSTRO");
         detailCaptureButton.setEnabled(false);
         startCamera(CameraSelector.DEFAULT_FRONT_CAMERA);
         statusText.setText(saved
