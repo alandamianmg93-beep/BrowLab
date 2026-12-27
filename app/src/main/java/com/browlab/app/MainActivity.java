@@ -446,8 +446,6 @@ public final class MainActivity extends ComponentActivity {
             Map<Integer, PointF> points = new HashMap<>();
             int width = frameWidth;
             int height = frameHeight;
-            Matrix transform = analysisToPreviewMatrix;
-            if (transform != null) transform = new Matrix(transform);
             int[] required = {
                     70, 63, 105, 66, 107, 55, 65, 52, 53, 46,
                     300, 293, 334, 296, 336, 285, 295, 282, 283, 276,
@@ -456,12 +454,9 @@ public final class MainActivity extends ComponentActivity {
             for (int index : required) {
                 if (index >= 0 && index < face.size()) {
                     NormalizedLandmark landmark = face.get(index);
-                    // MediaPipe receives an already-rotated upright bitmap. Do not
-                    // rotate these normalized coordinates back to the sensor buffer:
-                    // CameraX's OutputTransform already describes the upright source.
-                    // Map upright MediaPipe coordinates directly into PreviewView's
-                    // FILL_CENTER crop. The old OutputTransform path mixed an upright
-                    // bitmap with a sensor-oriented transform and displaced the overlay.
+                    // MediaPipe receives an upright bitmap. Map those normalized
+                    // coordinates into the same FILL_CENTER viewport used by the
+                    // Preview + ImageAnalysis UseCaseGroup, then mirror the front view.
                     float scale = Math.max(
                             (float) previewView.getWidth() / Math.max(1, width),
                             (float) previewView.getHeight() / Math.max(1, height));
