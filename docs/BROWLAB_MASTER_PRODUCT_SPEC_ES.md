@@ -402,3 +402,16 @@ Esta sección separa requisitos de producto, código existente y validación com
 7. Completar asistente, estudio profesional, privacidad, exportación y pruebas de aceptación.
 
 **Regla de aceptación:** una función solo pasa a «implementada» cuando existe código integrado, pruebas automatizadas pertinentes y, cuando dependa de cámara/óptica/seguimiento, prueba física documentada. Una pantalla de muestra o un build exitoso no bastan.
+
+
+### Actualización de implementación — 27 de diciembre de 2026 (continuación)
+
+- El estudio abre directamente en el visor. La acción **Nuevo análisis · Fotos / Vídeo** queda visible sin desplegar controles.
+- El flujo de captura continúa disponible como apartado secundario. La entrada por vídeo rechaza clips de más de 10 segundos.
+- Se eliminó la puntuación ficticia que se asignaba al importar/capturar una imagen. Una fotografía sin evaluación calibrada queda marcada como **pendiente de revisión**, con indicadores visuales explicativos, pero sin score inventado ni aceptación automática.
+- Se añadió ImageQualityAssessor, que calcula resolución de origen, brillo medio, contraste, fracción de píxeles recortados y varianza del Laplaciano como indicadores preliminares. Son orientativos y no sustituyen la comprobación de pose, foco local en cejas, oclusión ni visibilidad.
+- Se corrigió la persistencia del perfil: el validador schema 2 acepta mediciones numéricas, por lo que la información descriptiva se mantiene en interfaz/documentación y los valores almacenados son numéricos.
+- Se añadió DiagnosticsActivity, accesible desde el panel de controles, para comprobar inicialización del modelo local, motor geométrico, indicadores de calidad y acceso privado al almacenamiento. La autoprueba declara explícitamente que no valida cámara, 3D, segmentación ni depilación.
+- Se separaron dos indicadores que no deben confundirse: **desviación bilateral facial 2D** (cinco pares de landmarks faciales, excluyendo cejas) y **desviación de dos anclajes de ceja** (solo un par de landmarks, no forma completa ni análisis del vello). Se añadieron pruebas para que una alteración de ceja no contamine el índice facial y viceversa.
+
+**Límites vigentes:** los indicadores de calidad no evalúan todavía calidad regional de cejas ni pose; la selección de vídeo sigue siendo muestreo temporal y selección manual; los dos índices bilaterales son geometría 2D orientativa, no una puntuación de simetría estética ni una medición calibrada. Continúan pendientes la segmentación real del vello, los seis anclajes por ceja, el 3D fusionado, el seguimiento durante oclusiones, visagismo, simulación, modo Depilación y herramientas profesionales.
