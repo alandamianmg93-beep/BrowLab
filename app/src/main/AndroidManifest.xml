@@ -21,6 +21,11 @@
             </intent-filter>
         </activity>
         <activity
+            android:name=".PhotoAnalysisActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:screenOrientation="fullSensor"
+            android:exported="false" />
+        <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:screenOrientation="fullSensor"
