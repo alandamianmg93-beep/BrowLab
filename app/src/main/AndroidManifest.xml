@@ -16,6 +16,11 @@
             android:screenOrientation="fullSensor"
             android:exported="false" />
         <activity
+            android:name=".DiagnosticsActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:screenOrientation="fullSensor"
+            android:exported="false" />
+        <activity
             android:name=".PhotoAnalysisActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:screenOrientation="fullSensor"
