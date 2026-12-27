@@ -78,6 +78,7 @@ public final class MainActivity extends ComponentActivity {
     private ImageCapture imageCapture;
     private Camera activeCamera;
     private Button flashButton;
+    private Button cameraSwitchButton;
     private volatile Bitmap lastBrowCapture;
     private View screenFlashView;
     private Button detailCaptureButton;
@@ -120,7 +121,7 @@ public final class MainActivity extends ComponentActivity {
 
     private void buildInterface() {
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.rgb(8, 11, 16));
+        root.setBackgroundColor(Color.rgb(5, 9, 16));
 
         previewView = new PreviewView(this);
         previewView.setScaleType(PreviewView.ScaleType.FILL_CENTER);
@@ -130,6 +131,7 @@ public final class MainActivity extends ComponentActivity {
                 previewOutputTransform = previewView.getOutputTransform();
             } else {
                 previewOutputTransform = null;
+                overlayView.clearFace();
             }
         });
         previewView.addOnLayoutChangeListener((view, left, top, right, bottom,
@@ -146,73 +148,80 @@ public final class MainActivity extends ComponentActivity {
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.VERTICAL);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(dp(18), dp(14), dp(18), dp(12));
-        header.setBackgroundColor(0xA9080B10);
+        header.setBackground(panelBackground(0xD90A1420, 0x5539D9E8, 24));
+        LinearLayout brand = new LinearLayout(this);
+        brand.setOrientation(LinearLayout.VERTICAL);
         TextView title = new TextView(this);
         title.setText("BROWLAB");
         title.setTextColor(Color.WHITE);
-        title.setTextSize(21);
-        title.setLetterSpacing(0.12f);
+        title.setTextSize(20);
+        title.setLetterSpacing(0.18f);
         title.setTypeface(null, android.graphics.Typeface.BOLD);
-        header.addView(title);
-
-        statusText = new TextView(this);
-        statusText.setText("Preparando cámara y análisis facial…");
-        statusText.setTextColor(0xFFE0E7EF);
-        statusText.setTextSize(12);
-        LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(
+        brand.addView(title);
+        TextView subtitle = new TextView(this);
+        subtitle.setText("FACIAL DESIGN STUDIO");
+        subtitle.setTextColor(0xFF83A7B8);
+        subtitle.setTextSize(9);
+        subtitle.setLetterSpacing(0.16f);
+        LinearLayout.LayoutParams subtitleParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        statusParams.topMargin = dp(3);
-        header.addView(statusText, statusParams);
+        subtitleParams.topMargin = dp(2);
+        brand.addView(subtitle, subtitleParams);
+        header.addView(brand, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        cameraSwitchButton = makeButton("↻  CAMBIAR");
+        cameraSwitchButton.setTextSize(12);
+        cameraSwitchButton.setOnClickListener(v -> switchCamera());
+        header.addView(cameraSwitchButton, new LinearLayout.LayoutParams(dp(116), dp(44)));
+
         FrameLayout.LayoutParams headerParams = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP);
+        headerParams.setMargins(dp(12), dp(10), dp(12), 0);
         root.addView(header, headerParams);
 
-        LinearLayout controls = new LinearLayout(this);
-        controls.setOrientation(LinearLayout.VERTICAL);
-        controls.setPadding(dp(14), dp(12), dp(14), dp(12));
-        controls.setBackgroundColor(0xE60B111A);
+        LinearLayout bottomPanel = new LinearLayout(this);
+        bottomPanel.setOrientation(LinearLayout.VERTICAL);
+        bottomPanel.setPadding(dp(16), dp(16), dp(16), dp(14));
+        bottomPanel.setBackground(panelBackground(0xF20A1420, 0x4437D7E8, 28));
 
-        LinearLayout buttonRow = new LinearLayout(this);
-        buttonRow.setOrientation(LinearLayout.HORIZONTAL);
-        Button contourButton = makeButton("CONTORNO: SÍ");
-        Button pointsButton = makeButton("PUNTOS: SÍ");
-        buttonRow.addView(contourButton, new LinearLayout.LayoutParams(0, dp(44), 1f));
-        LinearLayout.LayoutParams pointParams = new LinearLayout.LayoutParams(0, dp(44), 1f);
-        pointParams.leftMargin = dp(8);
-        buttonRow.addView(pointsButton, pointParams);
-        controls.addView(buttonRow);
+        LinearLayout statusRow = new LinearLayout(this);
+        statusRow.setOrientation(LinearLayout.HORIZONTAL);
+        statusRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView sectionLabel = new TextView(this);
+        sectionLabel.setText("ANÁLISIS EN TIEMPO REAL");
+        sectionLabel.setTextColor(0xFF65E5EE);
+        sectionLabel.setTextSize(10);
+        sectionLabel.setLetterSpacing(0.12f);
+        sectionLabel.setTypeface(null, android.graphics.Typeface.BOLD);
+        statusRow.addView(sectionLabel, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        TextView liveLabel = new TextView(this);
+        liveLabel.setText("● LIVE");
+        liveLabel.setTextColor(0xFF8DE9B7);
+        liveLabel.setTextSize(10);
+        liveLabel.setTypeface(null, android.graphics.Typeface.BOLD);
+        statusRow.addView(liveLabel);
+        bottomPanel.addView(statusRow);
 
-        LinearLayout scanRow = new LinearLayout(this);
-        scanRow.setOrientation(LinearLayout.HORIZONTAL);
-        scanButton = makeButton("ESCANEAR PERFIL");
-        Button deleteProfileButton = makeButton("BORRAR PERFIL");
-        LinearLayout.LayoutParams scanParams = new LinearLayout.LayoutParams(0, dp(44), 1f);
-        scanParams.topMargin = dp(8);
-        scanRow.addView(scanButton, scanParams);
-        LinearLayout.LayoutParams deleteParams = new LinearLayout.LayoutParams(0, dp(44), 1f);
-        deleteParams.leftMargin = dp(8);
-        deleteParams.topMargin = dp(8);
-        scanRow.addView(deleteProfileButton, deleteParams);
-        controls.addView(scanRow);
+        statusText = new TextView(this);
+        statusText.setText("Centra tu rostro para iniciar el análisis.");
+        statusText.setTextColor(0xFFE4EDF5);
+        statusText.setTextSize(13);
+        statusText.setPadding(0, dp(7), 0, dp(12));
+        bottomPanel.addView(statusText);
 
-        detailCaptureButton = makeButton("CAPTURAR DETALLE DE CEJAS · FLASH");
-        detailCaptureButton.setEnabled(false);
-        LinearLayout.LayoutParams detailParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(44));
-        detailParams.topMargin = dp(8);
-        controls.addView(detailCaptureButton, detailParams);
-        detailCaptureButton.setOnClickListener(v -> captureBrowDetail());
-
-        flashButton = makeButton("FLASH TRASERO: APAGADO");
-        LinearLayout.LayoutParams flashParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(42));
-        flashParams.topMargin = dp(6);
-        controls.addView(flashButton, flashParams);
-        flashButton.setOnClickListener(v -> toggleFlashMode());
-
+        scanButton = makeButton("INICIAR ESCANEO FACIAL");
+        scanButton.setTextSize(13);
+        scanButton.setTypeface(null, android.graphics.Typeface.BOLD);
+        scanButton.setTextColor(Color.rgb(4, 17, 25));
+        scanButton.setBackground(panelBackground(0xFF55E4E8, 0xFF55E4E8, 18));
+        bottomPanel.addView(scanButton, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(50)));
         scanButton.setOnClickListener(v -> {
             if (!scanMode) {
                 beginFacialScan();
@@ -220,62 +229,86 @@ public final class MainActivity extends ComponentActivity {
                 captureScanView();
             }
         });
-        deleteProfileButton.setOnClickListener(v -> {
-            boolean deleted = FacialProfileStore.delete(this);
-            statusText.setText(deleted ? "Perfil facial eliminado del teléfono."
-                    : "No se pudo eliminar el perfil facial.");
-        });
 
+        LinearLayout toolsRow = new LinearLayout(this);
+        toolsRow.setOrientation(LinearLayout.HORIZONTAL);
+        toolsRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams toolsParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(46));
+        toolsParams.topMargin = dp(9);
+        bottomPanel.addView(toolsRow, toolsParams);
+
+        flashButton = makeButton("FLASH");
+        flashButton.setOnClickListener(v -> toggleFlashMode());
+        toolsRow.addView(flashButton, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+
+        detailCaptureButton = makeButton("CAPTURAR DETALLE");
+        detailCaptureButton.setEnabled(false);
+        detailCaptureButton.setOnClickListener(v -> captureBrowDetail());
+        LinearLayout.LayoutParams detailParams = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+        detailParams.leftMargin = dp(8);
+        toolsRow.addView(detailCaptureButton, detailParams);
+
+        LinearLayout editRow = new LinearLayout(this);
+        editRow.setOrientation(LinearLayout.HORIZONTAL);
+        editRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams editParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(42));
+        editParams.topMargin = dp(8);
+        bottomPanel.addView(editRow, editParams);
+
+        Button contourButton = makeButton("GUÍAS  ON");
         contourButton.setOnClickListener(v -> {
             showContours = !showContours;
-            contourButton.setText(showContours ? "CONTORNO: SÍ" : "CONTORNO: NO");
+            contourButton.setText(showContours ? "GUÍAS  ON" : "GUÍAS  OFF");
             overlayView.setShowContours(showContours);
         });
+        editRow.addView(contourButton, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+
+        Button pointsButton = makeButton("PUNTOS  ON");
         pointsButton.setOnClickListener(v -> {
             showPoints = !showPoints;
-            pointsButton.setText(showPoints ? "PUNTOS: SÍ" : "PUNTOS: NO");
+            pointsButton.setText(showPoints ? "PUNTOS  ON" : "PUNTOS  OFF");
             overlayView.setShowPoints(showPoints);
         });
+        LinearLayout pointsParams = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+        pointsParams.leftMargin = dp(8);
+        editRow.addView(pointsButton, pointsParams);
 
-        TextView thicknessLabel = new TextView(this);
-        thicknessLabel.setText("Grosor de las guías");
-        thicknessLabel.setTextColor(0xFFD7E0E9);
-        thicknessLabel.setTextSize(12);
-        LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        labelParams.topMargin = dp(8);
-        controls.addView(thicknessLabel, labelParams);
-        SeekBar thickness = new SeekBar(this);
-        thickness.setMax(30);
-        thickness.setProgress(8);
-        thickness.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                overlayView.setStrokeWidthDp(0.65f + (progress / 10f));
-            }
-            @Override public void onStartTrackingTouch(SeekBar seekBar) { }
-            @Override public void onStopTrackingTouch(SeekBar seekBar) { }
+        Button deleteProfileButton = makeButton("BORRAR PERFIL");
+        deleteProfileButton.setOnClickListener(v -> {
+            boolean deleted = FacialProfileStore.delete(this);
+            statusText.setText(deleted ? "Perfil facial eliminado de este dispositivo."
+                    : "No se pudo eliminar el perfil facial.");
         });
-        controls.addView(thickness, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(32)));
+        LinearLayout deleteParams = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+        deleteParams.leftMargin = dp(8);
+        editRow.addView(deleteProfileButton, deleteParams);
 
-        TextView caution = new TextView(this);
-        caution.setText("GUÍA ANATÓMICA PRELIMINAR · No depiles siguiendo estas líneas todavía.");
-        caution.setTextColor(0xFFFFD28A);
-        caution.setTextSize(11);
-        caution.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams cautionParams = new LinearLayout.LayoutParams(
+        TextView note = new TextView(this);
+        note.setText("Las guías son referencias geométricas preliminares; no son detección de vello individual.");
+        note.setTextColor(0xFF8FA4B5);
+        note.setTextSize(10);
+        note.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams noteParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        cautionParams.topMargin = dp(4);
-        controls.addView(caution, cautionParams);
+        noteParams.topMargin = dp(9);
+        bottomPanel.addView(note, noteParams);
 
-        FrameLayout.LayoutParams controlsParams = new FrameLayout.LayoutParams(
+        FrameLayout.LayoutParams bottomParams = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM);
-        root.addView(controls, controlsParams);
+        bottomParams.setMargins(dp(10), 0, dp(10), dp(10));
+        root.addView(bottomPanel, bottomParams);
 
         screenFlashView = new View(this);
         screenFlashView.setBackgroundColor(Color.WHITE);
-        endScreenFlash();
+        screenFlashView.setVisibility(View.GONE);
         screenFlashView.setClickable(true);
         screenFlashView.setOnClickListener(v -> endScreenFlash());
         root.addView(screenFlashView, new FrameLayout.LayoutParams(
@@ -283,13 +316,24 @@ public final class MainActivity extends ComponentActivity {
         setContentView(root);
     }
 
+    private android.graphics.drawable.GradientDrawable panelBackground(int fill, int stroke, int radiusDp) {
+        android.graphics.drawable.GradientDrawable drawable = new android.graphics.drawable.GradientDrawable();
+        drawable.setColor(fill);
+        drawable.setCornerRadius(dp(radiusDp));
+        drawable.setStroke(dp(1), stroke);
+        return drawable;
+    }
+
     private Button makeButton(String label) {
         Button button = new Button(this);
         button.setText(label);
-        button.setTextSize(11);
+        button.setTextSize(10);
         button.setAllCaps(false);
-        button.setTextColor(Color.WHITE);
-        button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFF18313B));
+        button.setTextColor(0xFFE8F4F7);
+        button.setTypeface(null, android.graphics.Typeface.BOLD);
+        button.setPadding(dp(8), 0, dp(8), 0);
+        button.setBackground(panelBackground(0xE6152634, 0x5539D9E8, 14));
+        if (android.os.Build.VERSION.SDK_INT >= 21) button.setStateListAnimator(null);
         return button;
     }
 
@@ -348,9 +392,6 @@ public final class MainActivity extends ComponentActivity {
             Map<Integer, PointF> points = new HashMap<>();
             int width = frameWidth;
             int height = frameHeight;
-            int rawWidth = frameRawWidth;
-            int rawHeight = frameRawHeight;
-            int rotationDegrees = frameRotation;
             Matrix transform = analysisToPreviewMatrix;
             if (transform != null) transform = new Matrix(transform);
             int[] required = {
@@ -360,22 +401,25 @@ public final class MainActivity extends ComponentActivity {
             for (int index : required) {
                 if (index >= 0 && index < face.size()) {
                     NormalizedLandmark landmark = face.get(index);
-                    float normalizedX = landmark.x();
-                    float normalizedY = landmark.y();
-                    float rawX = normalizedX;
-                    float rawY = normalizedY;
-                    if (rotationDegrees == 90) {
-                        rawX = normalizedY;
-                        rawY = 1f - normalizedX;
-                    } else if (rotationDegrees == 180) {
-                        rawX = 1f - normalizedX;
-                        rawY = 1f - normalizedY;
-                    } else if (rotationDegrees == 270) {
-                        rawX = 1f - normalizedY;
-                        rawY = normalizedX;
+                    // MediaPipe receives an already-rotated upright bitmap. Do not
+                    // rotate these normalized coordinates back to the sensor buffer:
+                    // CameraX's OutputTransform already describes the upright source.
+                    float[] coordinate = {landmark.x() * width, landmark.y() * height};
+                    if (transform != null) {
+                        transform.mapPoints(coordinate);
+                    } else {
+                        // Safe FILL_CENTER fallback while PreviewView publishes its transform.
+                        float scale = Math.max(
+                                (float) previewView.getWidth() / Math.max(1, width),
+                                (float) previewView.getHeight() / Math.max(1, height));
+                        float scaledWidth = width * scale;
+                        float scaledHeight = height * scale;
+                        coordinate[0] = (coordinate[0] * scale)
+                                + (previewView.getWidth() - scaledWidth) * 0.5f;
+                        coordinate[1] = (coordinate[1] * scale)
+                                + (previewView.getHeight() - scaledHeight) * 0.5f;
+                        if (frontCameraActive) coordinate[0] = previewView.getWidth() - coordinate[0];
                     }
-                    float[] coordinate = {rawX * rawWidth, rawY * rawHeight};
-                    if (transform != null) transform.mapPoints(coordinate);
                     points.put(index, new PointF(coordinate[0], coordinate[1]));
                 }
             }
@@ -574,6 +618,8 @@ public final class MainActivity extends ComponentActivity {
 
     private void startCamera(CameraSelector selector) {
         if (screenFlashActive) endScreenFlash();
+        overlayView.clearFace();
+        analysisToPreviewMatrix = null;
         final long requestId = cameraRequestId.incrementAndGet();
         statusText.setText(selector == CameraSelector.DEFAULT_BACK_CAMERA
                 ? "Preparando cámara trasera…" : "Preparando cámara frontal…");
@@ -647,6 +693,7 @@ public final class MainActivity extends ComponentActivity {
                 frontCameraActive = selector == CameraSelector.DEFAULT_FRONT_CAMERA;
                 runOnUiThread(() -> {
                     if (requestId != cameraRequestId.get()) return;
+                    cameraSwitchButton.setText(frontCameraActive ? "↻  TRASERA" : "↻  FRONTAL");
                     if (selector == CameraSelector.DEFAULT_BACK_CAMERA
                             && boundCamera != null
                             && boundCamera.getCameraInfo().hasFlashUnit()) {
@@ -676,6 +723,22 @@ public final class MainActivity extends ComponentActivity {
                 runOnUiThread(() -> statusText.setText("No se pudo abrir la cámara: " + detail));
             }
         }, ContextCompat.getMainExecutor(this));
+    }
+
+    private void switchCamera() {
+        if (scanMode) {
+            scanMode = false;
+            scanStep = 0;
+            scanButton.setText("INICIAR ESCANEO FACIAL");
+            statusText.setText("Escaneo cancelado. Cambiando cámara…");
+        }
+        if (screenFlashActive) endScreenFlash();
+        if (activeCamera != null && activeCamera.getCameraInfo().hasFlashUnit()) {
+            activeCamera.getCameraControl().enableTorch(false);
+        }
+        startCamera(frontCameraActive
+                ? CameraSelector.DEFAULT_BACK_CAMERA
+                : CameraSelector.DEFAULT_FRONT_CAMERA);
     }
 
     private void toggleFlashMode() {
@@ -843,9 +906,6 @@ public final class MainActivity extends ComponentActivity {
             // in the same orientation as PreviewView and avoids applying rotation twice.
             frameWidth = uprightBitmap.getWidth();
             frameHeight = uprightBitmap.getHeight();
-            frameRawWidth = imageProxy.getWidth();
-            frameRawHeight = imageProxy.getHeight();
-            frameRotation = rotation;
             MPImage mpImage = new BitmapImageBuilder(uprightBitmap).build();
             ImageProcessingOptions imageOptions = ImageProcessingOptions.builder().build();
 
