@@ -335,9 +335,17 @@ public final class MainActivity extends ComponentActivity {
             @Override public void onStartTrackingTouch(SeekBar seekBar) {}
             @Override public void onStopTrackingTouch(SeekBar seekBar) {}
         });
+        Button resetGuidesButton = makeButton("REINICIAR");
+        resetGuidesButton.setTextSize(9);
+        precisionRow.addView(resetGuidesButton, new LinearLayout.LayoutParams(dp(86),
+                LinearLayout.LayoutParams.MATCH_PARENT));
+        resetGuidesButton.setOnClickListener(v -> {
+            overlayView.resetAdjustments();
+            statusText.setText("Ajustes de puntos restablecidos a la malla facial detectada.");
+        });
 
         TextView note = new TextView(this);
-        note.setText("Las guías son referencias geométricas preliminares; no son detección de vello individual.");
+        note.setText("Arrastra los puntos para ajustar; los pares se reflejan. Inicio, arco y cola usan referencias faciales. No detecta vello individual.");
         note.setTextColor(0xFF8FA4B5);
         note.setTextSize(10);
         note.setGravity(Gravity.CENTER);
