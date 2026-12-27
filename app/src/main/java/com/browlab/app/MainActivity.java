@@ -290,8 +290,62 @@ public final class MainActivity extends ComponentActivity {
         deleteParams.leftMargin = dp(8);
         editRow.addView(deleteProfileButton, deleteParams);
 
+        LinearLayout precisionRow = new LinearLayout(this);
+        precisionRow.setOrientation(LinearLayout.HORIZONTAL);
+        precisionRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams precisionParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(44));
+        precisionParams.topMargin = dp(7);
+        bottomPanel.addView(precisionRow, precisionParams);
+
+        Button colorButton = makeButton("COLOR: CIAN");
+        precisionRow.addView(colorButton, new LinearLayout.LayoutParams(dp(118),
+                LinearLayout.LayoutParams.MATCH_PARENT));
+        final int[][] palettes = {
+                {0xFF55E8F2, 0xFFFFFFFF},
+                {0xFFFF75D5, 0xFFFFE6F7},
+                {0xFFFFC857, 0xFFFFFFFF},
+                {0xFF8C9EFF, 0xFFE8EAFF}
+        };
+        final String[] paletteNames = {"CIAN", "MAGENTA", "DORADO", "VIOLETA"};
+        final int[] paletteIndex = {0};
+        colorButton.setOnClickListener(v -> {
+            paletteIndex[0] = (paletteIndex[0] + 1) % palettes.length;
+            overlayView.setPalette(palettes[paletteIndex[0]][0], palettes[paletteIndex[0]][1]);
+            colorButton.setText("COLOR: " + paletteNames[paletteIndex[0]]);
+        });
+
+        TextView thicknessLabel = new TextView(this);
+        thicknessLabel.setText("GROSOR");
+        thicknessLabel.setTextColor(0xFFB7C9D5);
+        thicknessLabel.setTextSize(10);
+        thicknessLabel.setPadding(dp(9), 0, dp(4), 0);
+        precisionRow.addView(thicknessLabel);
+        SeekBar thicknessSeek = new SeekBar(this);
+        thicknessSeek.setMax(50);
+        thicknessSeek.setProgress(14);
+        thicknessSeek.setProgressTintList(android.content.res.ColorStateList.valueOf(0xFF55E8F2));
+        thicknessSeek.setThumbTintList(android.content.res.ColorStateList.valueOf(0xFF55E8F2));
+        precisionRow.addView(thicknessSeek, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+        thicknessSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                overlayView.setStrokeWidthDp(1f + progress * 0.1f);
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+        });
+        Button resetGuidesButton = makeButton("REINICIAR");
+        resetGuidesButton.setTextSize(9);
+        precisionRow.addView(resetGuidesButton, new LinearLayout.LayoutParams(dp(86),
+                LinearLayout.LayoutParams.MATCH_PARENT));
+        resetGuidesButton.setOnClickListener(v -> {
+            overlayView.resetAdjustments();
+            statusText.setText("Ajustes de puntos restablecidos a la malla facial detectada.");
+        });
+
         TextView note = new TextView(this);
-        note.setText("Las guías son referencias geométricas preliminares; no son detección de vello individual.");
+        note.setText("Arrastra los puntos para ajustar; los pares se reflejan. Inicio, arco y cola usan referencias faciales. No detecta vello individual.");
         note.setTextColor(0xFF8FA4B5);
         note.setTextSize(10);
         note.setGravity(Gravity.CENTER);
@@ -392,34 +446,28 @@ public final class MainActivity extends ComponentActivity {
             Map<Integer, PointF> points = new HashMap<>();
             int width = frameWidth;
             int height = frameHeight;
-            Matrix transform = analysisToPreviewMatrix;
-            if (transform != null) transform = new Matrix(transform);
             int[] required = {
                     70, 63, 105, 66, 107, 55, 65, 52, 53, 46,
-                    300, 293, 334, 296, 336, 285, 295, 282, 283, 276
+                    300, 293, 334, 296, 336, 285, 295, 282, 283, 276,
+                    133, 362, 98, 327, 33, 263, 1
             };
             for (int index : required) {
                 if (index >= 0 && index < face.size()) {
                     NormalizedLandmark landmark = face.get(index);
-                    // MediaPipe receives an already-rotated upright bitmap. Do not
-                    // rotate these normalized coordinates back to the sensor buffer:
-                    // CameraX's OutputTransform already describes the upright source.
-                    float[] coordinate = {landmark.x() * width, landmark.y() * height};
-                    if (transform != null) {
-                        transform.mapPoints(coordinate);
-                    } else {
-                        // Safe FILL_CENTER fallback while PreviewView publishes its transform.
-                        float scale = Math.max(
-                                (float) previewView.getWidth() / Math.max(1, width),
-                                (float) previewView.getHeight() / Math.max(1, height));
-                        float scaledWidth = width * scale;
-                        float scaledHeight = height * scale;
-                        coordinate[0] = (coordinate[0] * scale)
-                                + (previewView.getWidth() - scaledWidth) * 0.5f;
-                        coordinate[1] = (coordinate[1] * scale)
-                                + (previewView.getHeight() - scaledHeight) * 0.5f;
-                        if (frontCameraActive) coordinate[0] = previewView.getWidth() - coordinate[0];
-                    }
+                    // MediaPipe receives an upright bitmap. Map those normalized
+                    // coordinates into the same FILL_CENTER viewport used by the
+                    // Preview + ImageAnalysis UseCaseGroup, then mirror the front view.
+                    float scale = Math.max(
+                            (float) previewView.getWidth() / Math.max(1, width),
+                            (float) previewView.getHeight() / Math.max(1, height));
+                    float scaledWidth = width * scale;
+                    float scaledHeight = height * scale;
+                    float x = landmark.x() * width * scale
+                            + (previewView.getWidth() - scaledWidth) * 0.5f;
+                    float y = landmark.y() * height * scale
+                            + (previewView.getHeight() - scaledHeight) * 0.5f;
+                    if (frontCameraActive) x = previewView.getWidth() - x;
+                    float[] coordinate = {x, y};
                     points.put(index, new PointF(coordinate[0], coordinate[1]));
                 }
             }
