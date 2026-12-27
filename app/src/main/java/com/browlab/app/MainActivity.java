@@ -492,8 +492,7 @@ public final class MainActivity extends ComponentActivity {
             // Results can arrive after a camera switch. Never draw a result from the
             // previous camera session over the new preview.
             if (frameTransform == null
-                    || frameTransform.cameraRequestId != cameraRequestId.get()
-                    || frameTransform.previewTransformVersion != previewTransformVersion.get()) {
+                    || frameTransform.cameraRequestId != cameraRequestId.get()) {
                 return;
             }
 
@@ -528,12 +527,19 @@ public final class MainActivity extends ComponentActivity {
                 while (recentLandmarkFrames.size() > 8) recentLandmarkFrames.removeFirst();
             }
 
-            if (frameTransform.matrix == null) {
+            // A PreviewView layout/transform refresh must not discard valid detector
+            // results: doing so starves the scanner's temporal-stability buffer.
+            // Keep scan landmarks and pose data, but never draw using a stale mapping.
+            if (frameTransform.previewTransformVersion != previewTransformVersion.get()
+                    || frameTransform.matrix == null) {
                 runOnUiThread(() -> {
-                    if (frameTransform.cameraRequestId == cameraRequestId.get()
-                            && frameTransform.previewTransformVersion == previewTransformVersion.get()) {
-                        overlayView.clearFace();
-                        statusText.setText("Preparando la alineación de cámara…");
+                    if (frameTransform.cameraRequestId == cameraRequestId.get()) {
+                        if (!scanMode) {
+                            overlayView.clearFace();
+                            statusText.setText("Preparando la alineación de cámara…");
+                        } else {
+                            statusText.setText("Rostro detectado · estabilizando captura…");
+                        }
                     }
                 });
                 return;
