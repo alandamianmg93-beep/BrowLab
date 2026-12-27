@@ -111,7 +111,7 @@ public final class BrowOverlayView extends View {
         if (landmarks.isEmpty()) return;
         drawBrow(canvas, BROW_A, 98, 133, 33);
         drawBrow(canvas, BROW_B, 327, 362, 263);
-        drawMidline(canvas);
+        if (showContours) drawMidline(canvas);
     }
 
     private void drawBrow(Canvas canvas, int[] indices, int alaIndex, int innerEyeIndex, int outerEyeIndex) {
