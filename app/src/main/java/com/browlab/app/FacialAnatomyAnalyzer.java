@@ -34,17 +34,23 @@ public final class FacialAnatomyAnalyzer {
 
     public static final class Result {
         private final Map<String, Float> ratios;
-        private final float asymmetryIndex;
+        private final float facialBilateralDeviationIndex;
+        private final float browAnchorDeviationIndex;
         private final boolean valid;
 
-        private Result(Map<String, Float> ratios, float asymmetryIndex, boolean valid) {
+        private Result(Map<String, Float> ratios, float facialBilateralDeviationIndex,
+                       float browAnchorDeviationIndex, boolean valid) {
             this.ratios = Collections.unmodifiableMap(new LinkedHashMap<>(ratios));
-            this.asymmetryIndex = asymmetryIndex;
+            this.facialBilateralDeviationIndex = facialBilateralDeviationIndex;
+            this.browAnchorDeviationIndex = browAnchorDeviationIndex;
             this.valid = valid;
         }
 
         public Map<String, Float> getRatios() { return ratios; }
-        public float getAsymmetryIndex() { return asymmetryIndex; }
+        /** 2D bilateral deviation from the midline using facial landmarks, excluding brows. */
+        public float getFacialBilateralDeviationIndex() { return facialBilateralDeviationIndex; }
+        /** Deviation of the two brow anchor landmarks only; not full eyebrow-shape asymmetry. */
+        public float getBrowAnchorDeviationIndex() { return browAnchorDeviationIndex; }
         public boolean isValid() { return valid; }
     }
 
@@ -90,26 +96,31 @@ public final class FacialAnatomyAnalyzer {
         put(values, "right_brow_eye_gap_to_eye_distance", rightBrowGap / eyeDistance);
 
         float midlineX = points[NOSE_BRIDGE][0];
-        float[] asymmetry = new float[] {
-                pairAsymmetry(points, EYE_OUTER_LEFT, EYE_OUTER_RIGHT, midlineX, faceWidth),
-                pairAsymmetry(points, EYE_INNER_LEFT, EYE_INNER_RIGHT, midlineX, faceWidth),
-                pairAsymmetry(points, BROW_LEFT, BROW_RIGHT, midlineX, faceWidth),
-                pairAsymmetry(points, FACE_LEFT, FACE_RIGHT, midlineX, faceWidth),
-                pairAsymmetry(points, NOSE_LEFT, NOSE_RIGHT, midlineX, faceWidth),
-                pairAsymmetry(points, MOUTH_LEFT, MOUTH_RIGHT, midlineX, faceWidth)
+        int[][] facialPairs = {
+                {EYE_OUTER_LEFT, EYE_OUTER_RIGHT},
+                {EYE_INNER_LEFT, EYE_INNER_RIGHT},
+                {FACE_LEFT, FACE_RIGHT},
+                {NOSE_LEFT, NOSE_RIGHT},
+                {MOUTH_LEFT, MOUTH_RIGHT}
         };
-        float sum = 0f;
-        for (float item : asymmetry) {
-            if (!Float.isFinite(item)) return invalid(values);
-            sum += item;
+        float facialDeviationSum = 0f;
+        for (int[] pair : facialPairs) {
+            float deviation = bilateralDeviation(
+                    points, pair[0], pair[1], midlineX, faceWidth);
+            if (!Float.isFinite(deviation)) return invalid(values);
+            facialDeviationSum += deviation;
         }
-        float asymmetryIndex = sum / asymmetry.length;
-        if (!Float.isFinite(asymmetryIndex)) return invalid(values);
-        return new Result(values, asymmetryIndex, true);
+        float facialDeviationIndex = facialDeviationSum / facialPairs.length;
+        float browAnchorDeviationIndex = bilateralDeviation(
+                points, BROW_LEFT, BROW_RIGHT, midlineX, faceWidth);
+        if (!Float.isFinite(facialDeviationIndex) || !Float.isFinite(browAnchorDeviationIndex)) {
+            return invalid(values);
+        }
+        return new Result(values, facialDeviationIndex, browAnchorDeviationIndex, true);
     }
 
     private static Result invalid(Map<String, Float> values) {
-        return new Result(values, Float.NaN, false);
+        return new Result(values, Float.NaN, Float.NaN, false);
     }
 
     private static boolean validPoint(float[][] points, int index) {
@@ -120,10 +131,13 @@ public final class FacialAnatomyAnalyzer {
                 && x >= 0f && x <= 1f && y >= 0f && y <= 1f;
     }
 
-    private static float pairAsymmetry(float[][] p, int left, int right,
-                                       float midlineX, float faceWidth) {
-        return Math.abs(Math.abs(p[left][0] - midlineX)
-                - Math.abs(p[right][0] - midlineX)) / faceWidth;
+    private static float bilateralDeviation(float[][] p, int left, int right,
+                                             float midlineX, float faceWidth) {
+        float horizontalDifference = Math.abs(Math.abs(p[left][0] - midlineX)
+                - Math.abs(p[right][0] - midlineX));
+        float verticalDifference = Math.abs(p[left][1] - p[right][1]);
+        return (float) Math.sqrt(horizontalDifference * horizontalDifference
+                + verticalDifference * verticalDifference) / faceWidth;
     }
 
     private static float distance(float[] a, float[] b) {
