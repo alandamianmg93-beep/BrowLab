@@ -200,7 +200,10 @@ public final class CaptureSession {
                 Source source = Source.valueOf(fields[2]);
                 State state = State.valueOf(fields[3]);
                 float score = Float.parseFloat(fields[4]);
-                boolean assessed = Boolean.parseBoolean(fields[5]);
+                if (!"true".equals(fields[5]) && !"false".equals(fields[5])) {
+                    throw new IllegalArgumentException("Invalid quality-assessed flag.");
+                }
+                boolean assessed = "true".equals(fields[5]);
                 String uri = decodeSnapshotField(fields[6]);
                 String note = decodeSnapshotField(fields[7]);
                 if (state == State.EMPTY || !Float.isFinite(score) || uri.trim().isEmpty()
