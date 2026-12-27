@@ -21,7 +21,8 @@ Este documento separa el código presente de las funciones deseadas. No se consi
 - Perfil local privado basado en landmarks y medidas normalizadas.
 - Escaneo multivista preliminar con tres capturas estabilizadas: frontal y dos giros. El registro automático exige cinco o más fotogramas y estabilidad temporal de referencias de ojos, mejillas, cejas y contorno; también permite un intento manual.
 - Pruebas unitarias de geometría de guías y estabilidad temporal.
-- CI con pruebas unitarias y ensamblado de APK debug.
+- CI con pruebas unitarias, ensamblado debug, verificación de firma del APK y metadatos de compilación. La última verificación completa exitosa corresponde al commit `45d575d5b76d885e84e6ffb7264cc6985fec9aa7`; los commits posteriores están en una nueva ejecución CI.
+- La compilación inspeccionada registró `signing_mode=ephemeral`; todavía no se han configurado secretos para una firma persistente, así que no se garantiza la actualización sobre APK anteriores.
 
 ## Parcial o limitado
 
