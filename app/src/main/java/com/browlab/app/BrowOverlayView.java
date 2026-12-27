@@ -144,11 +144,30 @@ public final class BrowOverlayView extends View {
         if (ala == null || inner == null || outer == null || brow.length < 10) return;
         // Classical brow mapping references: nasal wing -> inner canthus (start)
         // and nasal wing -> outer canthus (tail). The arch is the upper contour apex.
-        PointF start = brow[0], arch = brow[4], tail = brow[9];
+        PointF start = closestToGuide(brow, ala, inner);
+        PointF tail = closestToGuide(brow, ala, outer);
+        PointF arch = brow[0];
+        for (PointF candidate : brow) if (candidate.y < arch.y) arch = candidate;
         canvas.drawLine(ala.x, ala.y, start.x, start.y, visagismPaint);
         canvas.drawLine(ala.x, ala.y, tail.x, tail.y, visagismPaint);
         canvas.drawLine(start.x, start.y, arch.x, arch.y, visagismPaint);
         canvas.drawLine(arch.x, arch.y, tail.x, tail.y, visagismPaint);
+        canvas.drawCircle(start.x, start.y, dp(4.5f), anchorPaint);
+        canvas.drawCircle(arch.x, arch.y, dp(4.5f), anchorPaint);
+        canvas.drawCircle(tail.x, tail.y, dp(4.5f), anchorPaint);
+    }
+
+    private PointF closestToGuide(PointF[] contour, PointF a, PointF b) {
+        float vx = b.x - a.x, vy = b.y - a.y;
+        float length = (float) Math.hypot(vx, vy);
+        if (length < 1f) return contour[0];
+        PointF best = contour[0];
+        float bestDistance = Float.MAX_VALUE;
+        for (PointF p : contour) {
+            float distance = Math.abs(vy * p.x - vx * p.y + b.x * a.y - b.y * a.x) / length;
+            if (distance < bestDistance) { bestDistance = distance; best = p; }
+        }
+        return best;
     }
 
     private void drawMidline(Canvas canvas) {
