@@ -501,8 +501,7 @@ public final class MainActivity extends ComponentActivity {
             List<float[]> facialMatrices = result.facialTransformationMatrixes()
                     .orElse(new ArrayList<>());
             float[] poseMatrix = facialMatrices.isEmpty() ? null : facialMatrices.get(0);
-            latestFacePoseMatrix = isValidFacialPoseMatrix(poseMatrix)
-                    ? poseMatrix.clone() : null;
+            latestFacePoseMatrix = FacialPoseMatrix.copyIfValid(poseMatrix);
             if (faces == null || faces.isEmpty()) {
                 latestFacePoseMatrix = null;
                 runOnUiThread(() -> {
