@@ -34,6 +34,11 @@ public class ViewOrientationAssessorTest {
         assertFalse(ViewOrientationAssessor.profilesPointInOppositeImageDirections(Float.NaN, -0.27f));
     }
 
+    @Test public void excessiveTurnsDoNotPassOpposingProfileCue() {
+        assertFalse(ViewOrientationAssessor.profilesPointInOppositeImageDirections(0.8f, -0.3f));
+        assertFalse(ViewOrientationAssessor.profilesPointInOppositeImageDirections(0.3f, -0.9f));
+    }
+
     @Test public void invalidOrDegenerateCheekGeometryIsIndeterminate() {
         float[][] points = new float[478][3];
         points[1] = new float[]{0.5f, 0.5f, 0f};
