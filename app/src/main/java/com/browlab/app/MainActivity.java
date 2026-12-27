@@ -461,7 +461,8 @@ public final class MainActivity extends ComponentActivity {
             List<List<NormalizedLandmark>> faces = result.faceLandmarks();
             if (faces == null || faces.isEmpty()) {
                 runOnUiThread(() -> {
-                    if (frameTransform.cameraRequestId != cameraRequestId.get()) return;
+                    if (frameTransform.cameraRequestId != cameraRequestId.get()
+                            || frameTransform.previewTransformVersion != previewTransformVersion.get()) return;
                     overlayView.clearFace();
                     latestFaceLandmarks = new ArrayList<>();
                     synchronized (recentLandmarkFrames) { recentLandmarkFrames.clear(); }
@@ -485,7 +486,8 @@ public final class MainActivity extends ComponentActivity {
 
             if (frameTransform.matrix == null) {
                 runOnUiThread(() -> {
-                    if (frameTransform.cameraRequestId == cameraRequestId.get()) {
+                    if (frameTransform.cameraRequestId == cameraRequestId.get()
+                            && frameTransform.previewTransformVersion == previewTransformVersion.get()) {
                         overlayView.clearFace();
                         statusText.setText("Preparando la alineación de cámara…");
                     }
@@ -525,7 +527,8 @@ public final class MainActivity extends ComponentActivity {
             }
 
             runOnUiThread(() -> {
-                if (frameTransform.cameraRequestId != cameraRequestId.get()) return;
+                if (frameTransform.cameraRequestId != cameraRequestId.get()
+                        || frameTransform.previewTransformVersion != previewTransformVersion.get()) return;
                 overlayView.setFaceMappedToPreview(points);
                 if (!scanMode) statusText.setText("Rostro detectado · Guías faciales en tiempo real");
             });
