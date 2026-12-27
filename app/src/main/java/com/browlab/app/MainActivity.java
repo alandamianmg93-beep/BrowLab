@@ -169,6 +169,7 @@ public final class MainActivity extends ComponentActivity {
     private JSONObject scanViews = new JSONObject();
     private JSONObject scanPoseMatrices = new JSONObject();
     private Button scanButton;
+    private Button primaryAnalysisButton;
     private View controlsPanel;
     private Button controlsToggleButton;
 
@@ -287,20 +288,6 @@ public final class MainActivity extends ComponentActivity {
                 Gravity.TOP);
         statusParams.setMargins(dp(14), dp(78), dp(14), 0);
         root.addView(statusText, statusParams);
-
-        Button photoIntakeButton = makeButton("NUEVO ANÁLISIS · FOTOS / VÍDEO");
-        photoIntakeButton.setTextSize(12);
-        photoIntakeButton.setTypeface(null, android.graphics.Typeface.BOLD);
-        photoIntakeButton.setTextColor(Color.rgb(4, 17, 25));
-        photoIntakeButton.setBackground(panelBackground(0xFF55E4E8, 0xFF55E4E8, 18));
-        LinearLayout.LayoutParams photoIntakeParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(48));
-        photoIntakeParams.bottomMargin = dp(8);
-        bottomPanel.addView(photoIntakeButton, photoIntakeParams);
-        photoIntakeButton.setOnClickListener(v -> {
-            startActivity(new Intent(this, CaptureIntakeActivity.class));
-            setControlsExpanded(false);
-        });
 
         scanButton = makeButton("REGISTRAR VISTAS DEL ROSTRO");
         scanButton.setTextSize(13);
@@ -474,6 +461,19 @@ public final class MainActivity extends ComponentActivity {
         toggleParams.setMargins(0, 0, 0, dp(10));
         root.addView(controlsToggleButton, toggleParams);
 
+        // Keep the primary image-analysis workflow visible without opening controls.
+        primaryAnalysisButton = makeButton("NUEVO ANÁLISIS · FOTOS / VÍDEO");
+        primaryAnalysisButton.setTextSize(12);
+        primaryAnalysisButton.setTypeface(null, android.graphics.Typeface.BOLD);
+        primaryAnalysisButton.setTextColor(Color.rgb(4, 17, 25));
+        primaryAnalysisButton.setBackground(panelBackground(0xFF55E4E8, 0xFF55E4E8, 18));
+        FrameLayout.LayoutParams primaryAnalysisParams = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, dp(48), Gravity.BOTTOM);
+        primaryAnalysisParams.setMargins(dp(14), 0, dp(14), dp(62));
+        root.addView(primaryAnalysisButton, primaryAnalysisParams);
+        primaryAnalysisButton.setOnClickListener(v ->
+                startActivity(new Intent(this, CaptureIntakeActivity.class)));
+
         // Front-screen fill light: the bright perimeter illuminates the face while
         // a transparent horizontal oval keeps the eyebrows and eyes visible to the camera.
         screenFlashView = new View(this) {
@@ -526,6 +526,9 @@ public final class MainActivity extends ComponentActivity {
         if (controlsPanel == null || controlsToggleButton == null) return;
         controlsPanel.setVisibility(expanded ? View.VISIBLE : View.GONE);
         controlsToggleButton.setText(expanded ? "OCULTAR  -" : "CONTROLES  +");
+        if (primaryAnalysisButton != null) {
+            primaryAnalysisButton.setVisibility(expanded ? View.GONE : View.VISIBLE);
+        }
     }
 
     private void refreshPreviewOutputTransform() {
