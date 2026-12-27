@@ -75,14 +75,35 @@ public final class BrowOverlayView extends View {
 
     public void setFaceMappedToPreview(Map<Integer, PointF> points) {
         landmarks = new HashMap<>(points);
+        PointF innerLeft = landmarks.get(133), innerRight = landmarks.get(362);
+        if (innerLeft != null && innerRight != null) {
+            symmetryAxisX = (innerLeft.x + innerRight.x) * 0.5f;
+            symmetrizeDetectedBrowPoints();
+        }
         for (Map.Entry<Integer, PointF> entry : adjustmentOffsets.entrySet()) {
             PointF base = landmarks.get(entry.getKey());
             if (base != null) landmarks.put(entry.getKey(),
                     new PointF(base.x + entry.getValue().x, base.y + entry.getValue().y));
         }
-        PointF innerLeft = landmarks.get(133), innerRight = landmarks.get(362);
-        if (innerLeft != null && innerRight != null) symmetryAxisX = (innerLeft.x + innerRight.x) * 0.5f;
         invalidate();
+    }
+
+    private void symmetrizeDetectedBrowPoints() {
+        if (!Float.isFinite(symmetryAxisX)) return;
+        for (int[] pair : PAIRS) {
+            PointF first = landmarks.get(pair[0]), second = landmarks.get(pair[1]);
+            if (first == null || second == null) continue;
+            float halfWidth = (Math.abs(first.x - symmetryAxisX)
+                    + Math.abs(second.x - symmetryAxisX)) * 0.5f;
+            float meanY = (first.y + second.y) * 0.5f;
+            if (first.x <= second.x) {
+                landmarks.put(pair[0], new PointF(symmetryAxisX - halfWidth, meanY));
+                landmarks.put(pair[1], new PointF(symmetryAxisX + halfWidth, meanY));
+            } else {
+                landmarks.put(pair[0], new PointF(symmetryAxisX + halfWidth, meanY));
+                landmarks.put(pair[1], new PointF(symmetryAxisX - halfWidth, meanY));
+            }
+        }
     }
 
     public void clearFace() { landmarks.clear(); invalidate(); }
@@ -151,8 +172,12 @@ public final class BrowOverlayView extends View {
         for (PointF candidate : brow) if (candidate.y < arch.y) arch = candidate;
         canvas.drawLine(ala.x, ala.y, start.x, start.y, visagismPaint);
         canvas.drawLine(ala.x, ala.y, tail.x, tail.y, visagismPaint);
-        canvas.drawLine(start.x, start.y, arch.x, arch.y, visagismPaint);
-        canvas.drawLine(arch.x, arch.y, tail.x, tail.y, visagismPaint);
+        Path designedBrow = new Path();
+        designedBrow.moveTo(start.x, start.y);
+        designedBrow.quadTo(arch.x, arch.y,
+                (arch.x + tail.x) * 0.5f, (arch.y + tail.y) * 0.5f);
+        designedBrow.quadTo(tail.x, tail.y, tail.x, tail.y);
+        canvas.drawPath(designedBrow, visagismPaint);
         if (showPoints) {
             canvas.drawCircle(start.x, start.y, dp(4.5f), anchorPaint);
             canvas.drawCircle(arch.x, arch.y, dp(4.5f), anchorPaint);
