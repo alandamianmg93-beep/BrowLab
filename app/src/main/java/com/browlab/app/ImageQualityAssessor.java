@@ -46,6 +46,20 @@ public final class ImageQualityAssessor {
 
     public static Metrics analyze(int sourceWidth, int sourceHeight,
                                   int sampleWidth, int sampleHeight, int[] argbPixels) {
+        return analyzeInternal(sourceWidth, sourceHeight, sampleWidth, sampleHeight,
+                argbPixels, true);
+    }
+
+    /** Measures a local region without mislabeling its small crop as low source resolution. */
+    public static Metrics analyzePatch(int patchWidth, int patchHeight,
+                                       int sampleWidth, int sampleHeight, int[] argbPixels) {
+        return analyzeInternal(patchWidth, patchHeight, sampleWidth, sampleHeight,
+                argbPixels, false);
+    }
+
+    private static Metrics analyzeInternal(int sourceWidth, int sourceHeight,
+                                           int sampleWidth, int sampleHeight,
+                                           int[] argbPixels, boolean checkSourceResolution) {
         if (sourceWidth <= 0 || sourceHeight <= 0 || sampleWidth < 3 || sampleHeight < 3
                 || argbPixels == null || argbPixels.length != sampleWidth * sampleHeight) {
             throw new IllegalArgumentException("Invalid image sample dimensions or pixels.");
@@ -94,7 +108,7 @@ public final class ImageQualityAssessor {
         float clippedFraction = clipped / (float) luminance.length;
 
         List<String> warnings = new ArrayList<>();
-        if (Math.min(sourceWidth, sourceHeight) < 640) {
+        if (checkSourceResolution && Math.min(sourceWidth, sourceHeight) < 640) {
             warnings.add("Resolución limitada para inspeccionar detalles finos");
         }
         if (mean < 45f) warnings.add("Iluminación posiblemente baja");
