@@ -535,7 +535,7 @@ public final class MainActivity extends ComponentActivity {
             int[] required = {
                     70, 63, 105, 66, 107, 55, 65, 52, 53, 46,
                     300, 293, 334, 296, 336, 285, 295, 282, 283, 276,
-                    133, 362, 98, 327, 33, 263, 1
+                    133, 362, 98, 327, 33, 263, 1, 234, 454, 10, 152
             };
             float[] normalizedCoordinates = new float[required.length * 2];
             for (int i = 0; i < required.length; i++) {
@@ -563,16 +563,66 @@ public final class MainActivity extends ComponentActivity {
                         previewCoordinates[i * 2], previewCoordinates[i * 2 + 1]));
             }
 
+            if (!arePreviewAnchorsPlausible(points)) {
+                runOnUiThread(() -> {
+                    if (frameTransform.cameraRequestId != cameraRequestId.get()
+                            || frameTransform.previewTransformVersion != previewTransformVersion.get()) return;
+                    overlayView.clearFace();
+                    if (!scanMode) {
+                        statusText.setText("Alineación facial fuera del marco esperado · guías ocultas por seguridad.");
+                    }
+                });
+                return;
+            }
+
             runOnUiThread(() -> {
                 if (frameTransform.cameraRequestId != cameraRequestId.get()
                         || frameTransform.previewTransformVersion != previewTransformVersion.get()) return;
                 overlayView.setFaceMappedToPreview(points);
                 if (!scanMode) statusText.setText(
-                        "Rostro detectado · contorno facial preliminar; vello aún no segmentado");
+                        "Rostro detectado · referencias preliminares; vello aún no segmentado");
             });
         } finally {
             input.close();
         }
+    }
+
+    /**
+     * Rejects an overlay frame when essential facial anchors map outside the
+     * visible preview or the nose/cheek topology is implausible. Scan landmarks
+     * remain available in detector coordinates; only the screen overlay is hidden.
+     */
+    private boolean arePreviewAnchorsPlausible(Map<Integer, PointF> points) {
+        if (points == null || previewView == null
+                || previewView.getWidth() <= 0 || previewView.getHeight() <= 0) return false;
+        int[] critical = {1, 33, 133, 234, 263, 362, 454};
+        float margin = dp(18f);
+        float maxX = previewView.getWidth() + margin;
+        float maxY = previewView.getHeight() + margin;
+        for (int index : critical) {
+            PointF point = points.get(index);
+            if (point == null || !Float.isFinite(point.x) || !Float.isFinite(point.y)
+                    || point.x < -margin || point.y < -margin
+                    || point.x > maxX || point.y > maxY) return false;
+        }
+
+        PointF nose = points.get(1);
+        PointF cheekA = points.get(234);
+        PointF cheekB = points.get(454);
+        float cheekMinX = Math.min(cheekA.x, cheekB.x);
+        float cheekMaxX = Math.max(cheekA.x, cheekB.x);
+        float cheekSpan = cheekMaxX - cheekMinX;
+        if (cheekSpan < dp(35f)) return false;
+        float noseMargin = cheekSpan * 0.18f;
+        if (nose.x < cheekMinX - noseMargin || nose.x > cheekMaxX + noseMargin) return false;
+
+        float eyeMargin = cheekSpan * 0.15f;
+        int[] eyeAnchors = {33, 133, 263, 362};
+        for (int index : eyeAnchors) {
+            float x = points.get(index).x;
+            if (x < cheekMinX - eyeMargin || x > cheekMaxX + eyeMargin) return false;
+        }
+        return true;
     }
 
     private void beginFacialScan() {
