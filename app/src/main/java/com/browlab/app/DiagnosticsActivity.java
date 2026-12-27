@@ -195,13 +195,25 @@ public final class DiagnosticsActivity extends ComponentActivity {
         points[291] = new float[]{0.57f, 0.70f, 0f};
 
         FacialAnatomyAnalyzer.Result symmetric = FacialAnatomyAnalyzer.analyze(points);
-        if (!symmetric.isValid() || !Float.isFinite(symmetric.getAsymmetryIndex())) {
+        if (!symmetric.isValid()
+                || !Float.isFinite(symmetric.getFacialBilateralDeviationIndex())
+                || !Float.isFinite(symmetric.getBrowAnchorDeviationIndex())) {
             throw new IllegalStateException("La geometría sintética simétrica no pasó la validación.");
         }
         points[334][0] = 0.63f;
-        FacialAnatomyAnalyzer.Result asymmetric = FacialAnatomyAnalyzer.analyze(points);
-        if (!asymmetric.isValid() || !(asymmetric.getAsymmetryIndex() > 0f)) {
-            throw new IllegalStateException("No se conservó la asimetría de prueba.");
+        FacialAnatomyAnalyzer.Result browOnly = FacialAnatomyAnalyzer.analyze(points);
+        if (!browOnly.isValid()
+                || Math.abs(browOnly.getFacialBilateralDeviationIndex()) > 1e-5f
+                || !(browOnly.getBrowAnchorDeviationIndex() > 0f)) {
+            throw new IllegalStateException("La desviación de ceja contaminó el índice facial.");
+        }
+        points[334][0] = 0.60f;
+        points[454][1] = 0.54f;
+        FacialAnatomyAnalyzer.Result faceOnly = FacialAnatomyAnalyzer.analyze(points);
+        if (!faceOnly.isValid()
+                || !(faceOnly.getFacialBilateralDeviationIndex() > 0f)
+                || Math.abs(faceOnly.getBrowAnchorDeviationIndex()) > 1e-5f) {
+            throw new IllegalStateException("La desviación facial contaminó el índice de ceja.");
         }
     }
 
