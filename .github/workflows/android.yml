@@ -2,9 +2,9 @@ name: BrowLab Android APK
 
 on:
   push:
-    branches: [main, feature/facial-profile-scan, feature/browlab-experience-redesign]
+    branches: [main, feature/facial-profile-scan, feature/browlab-experience-redesign, fix/coordinate-mapping-natural-brows]
   pull_request:
-    branches: [main]
+    branches: [main, feature/browlab-experience-redesign]
   workflow_dispatch:
 
 concurrency:
@@ -41,8 +41,8 @@ jobs:
           yes | sdkmanager --licenses
           sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
 
-      - name: Build debug APK
-        run: gradle --no-daemon :app:assembleDebug
+      - name: Run unit tests and build debug APK
+        run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
