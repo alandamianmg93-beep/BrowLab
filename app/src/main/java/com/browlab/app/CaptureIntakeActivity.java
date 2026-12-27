@@ -48,6 +48,7 @@ public final class CaptureIntakeActivity extends ComponentActivity {
     private ActivityResultLauncher<Intent> videoLauncher;
     private LinearLayout root;
     private TextView summary;
+    private Button analyzeButton;
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -104,6 +105,15 @@ public final class CaptureIntakeActivity extends ComponentActivity {
         root.addView(summary);
 
         for (int i = 0; i < 3; i++) addViewCard(i);
+
+        analyzeButton = button("CONTINUAR AL ANÁLISIS FACIAL");
+        analyzeButton.setEnabled(false);
+        analyzeButton.setAlpha(0.45f);
+        analyzeButton.setOnClickListener(v -> launchPhotoAnalysis());
+        LinearLayout.LayoutParams analyzeParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(52));
+        analyzeParams.topMargin = dp(14);
+        root.addView(analyzeButton, analyzeParams);
 
         Button video = button("IMPORTAR VÍDEO");
         video.setOnClickListener(v -> {
@@ -352,8 +362,28 @@ public final class CaptureIntakeActivity extends ComponentActivity {
         return 0;
     }
 
+    private void launchPhotoAnalysis() {
+        if (!session.isReadyForAnalysis()) {
+            Toast.makeText(this, "Acepta las tres vistas antes de continuar.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        CaptureSession.ImageEntry front = session.get(CaptureSession.View.FRONT);
+        CaptureSession.ImageEntry left = session.get(CaptureSession.View.LEFT);
+        CaptureSession.ImageEntry right = session.get(CaptureSession.View.RIGHT);
+        Intent intent = new Intent(this, PhotoAnalysisActivity.class);
+        intent.putExtra(PhotoAnalysisActivity.EXTRA_FRONT_URI, front.uri);
+        intent.putExtra(PhotoAnalysisActivity.EXTRA_LEFT_URI, left.uri);
+        intent.putExtra(PhotoAnalysisActivity.EXTRA_RIGHT_URI, right.uri);
+        startActivity(intent);
+    }
+
     private void refreshUi() {
         int accepted = session.acceptedCount();
+        if (analyzeButton != null) {
+            boolean ready = session.isReadyForAnalysis();
+            analyzeButton.setEnabled(ready);
+            analyzeButton.setAlpha(ready ? 1f : 0.45f);
+        }
         summary.setText(accepted + "/3 vistas aceptadas · " +
                 (session.isReadyForAnalysis() ? "Listas para conectar al análisis" : "Revisa y acepta cada vista"));
         for (int i = 0; i < 3; i++) {
