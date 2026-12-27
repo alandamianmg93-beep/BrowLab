@@ -34,6 +34,8 @@ import java.util.List;
  * is inferred here; the analysis pipeline consumes the accepted session in a later step.
  */
 public final class CaptureIntakeActivity extends ComponentActivity {
+    private static final String SESSION_PREFERENCES = "browlab_capture_session";
+    private static final String SESSION_SNAPSHOT_KEY = "active_snapshot_v1";
     private static final int[] VIEW_LABELS = {0, 1, 2};
     private final CaptureSession session = new CaptureSession();
     private final CaptureSession.View[] views = {
@@ -75,6 +77,7 @@ public final class CaptureIntakeActivity extends ComponentActivity {
                     }
                 });
         buildUi();
+        restoreSession();
         refreshUi();
     }
 
@@ -173,6 +176,7 @@ public final class CaptureIntakeActivity extends ComponentActivity {
         accept.setOnClickListener(v -> {
             try {
                 session.accept(views[index]);
+                persistSession();
                 refreshUi();
             } catch (Exception error) {
                 Toast.makeText(this, error.getMessage(), Toast.LENGTH_SHORT).show();
@@ -216,6 +220,7 @@ public final class CaptureIntakeActivity extends ComponentActivity {
             session.putUnassessed(views[slot], uri.toString(), CaptureSession.Source.PHONE_CAMERA,
                     "Indicadores visuales: " + assessBitmap(bitmap));
             previews[slot].setImageBitmap(bitmap);
+            persistSession();
             refreshUi();
         } catch (Exception error) {
             getContentResolver().delete(uri, null, null);
@@ -243,9 +248,10 @@ public final class CaptureIntakeActivity extends ComponentActivity {
             session.putUnassessed(views[slot], uri.toString(), CaptureSession.Source.GALLERY_PHOTO,
                     "Indicadores visuales: " + assessBitmap(bitmap));
             previews[slot].setImageBitmap(bitmap);
+            persistSession();
             refreshUi();
         } catch (Exception error) {
-            Toast.makeText(this, "No se pudo importar la imagen: " + error.getMessage(),
+            Toast.makeText(this, "No se pudo importar la imagen:  + error.getMessage(),
                     Toast.LENGTH_LONG).show();
         }
     }
@@ -346,6 +352,7 @@ public final class CaptureIntakeActivity extends ComponentActivity {
                     "Indicadores visuales: " + assessBitmap(frame));
             ImageView preview = previews[indexOf(view)];
             preview.setImageBitmap(BitmapFactory.decodeFile(output.getAbsolutePath()));
+            persistSession();
             refreshUi();
             Toast.makeText(this, "Fotograma asignado a " + labels[indexOf(view)],
                     Toast.LENGTH_SHORT).show();
@@ -383,6 +390,56 @@ public final class CaptureIntakeActivity extends ComponentActivity {
     private int indexOf(CaptureSession.View view) {
         for (int i = 0; i < views.length; i++) if (views[i] == view) return i;
         return 0;
+    }
+
+    /** Saves selected image URIs and review states locally, never the source video. */
+    private void persistSession() {
+        boolean saved = getSharedPreferences(SESSION_PREFERENCES, MODE_PRIVATE)
+                .edit()
+                .putString(SESSION_SNAPSHOT_KEY, session.toSnapshot())
+                .commit();
+        if (!saved) {
+            android.util.Log.e("BrowLabCapture", "Could not persist local capture session.");
+        }
+    }
+
+    /** Restores local selections without auto-accepting any image or uploading media. */
+    private void restoreSession() {
+        String snapshot = getSharedPreferences(SESSION_PREFERENCES, MODE_PRIVATE)
+                .getString(SESSION_SNAPSHOT_KEY, null);
+        if (snapshot == null || snapshot.isEmpty()) return;
+        try {
+            session.restoreSnapshot(snapshot);
+        } catch (Exception error) {
+            getSharedPreferences(SESSION_PREFERENCES, MODE_PRIVATE).edit()
+                    .remove(SESSION_SNAPSHOT_KEY).commit();
+            Toast.makeText(this, "La sesión anterior estaba dañada y se descartó para evitar usar datos incompletos.",
+                    Toast.LENGTH_LONG).show();
+            android.util.Log.e("BrowLabCapture", "Invalid persisted capture session.", error);
+            return;
+        }
+
+        boolean changed = false;
+        for (CaptureSession.View view : CaptureSession.View.values()) {
+            CaptureSession.ImageEntry entry = session.get(view);
+            if (entry == null) continue;
+            try {
+                Bitmap bitmap = decodeUri(Uri.parse(entry.uri));
+                if (bitmap == null) throw new IllegalStateException("La imagen no pudo decodificarse.");
+                previews[indexOf(view)].setImageBitmap(bitmap);
+            } catch (Exception error) {
+                session.reject(view, "No se pudo recuperar el archivo local o su permiso de lectura. Selecciona esta vista otra vez.");
+                changed = true;
+                android.util.Log.w("BrowLabCapture",
+                        "Could not restore " + view + " from the saved URI.", error);
+            }
+        }
+        if (changed) persistSession();
+    }
+
+    @Override protected void onDestroy() {
+        persistSession();
+        super.onDestroy();
     }
 
     private void launchPhotoAnalysis() {
