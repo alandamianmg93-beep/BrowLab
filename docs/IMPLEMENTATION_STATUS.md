@@ -11,6 +11,7 @@ Este documento separa el código presente de las funciones deseadas. No se consi
 - Preview de cámara frontal/trasera con CameraX y análisis en vivo.
 - Face Landmarker de MediaPipe para landmarks faciales.
 - Conversión de landmarks desde el fotograma analizado hacia PreviewView mediante transformación CameraX asociada al fotograma.
+- Validación de referencias faciales esenciales dentro del PreviewView; cuando quedan fuera del marco o su topología básica resulta incoherente, el overlay se oculta en vez de dibujarse desplazado.
 - Pruebas unitarias de rotación, espejo, escala y traslación del mapeador de coordenadas.
 - Overlay Canvas de referencias faciales aproximadas y puntos arrastrables.
 - Protección geométrica para no dibujar una ceja cuando sus landmarks quedan fuera de la región plausible de su propio ojo.
@@ -18,7 +19,8 @@ Este documento separa el código presente de las funciones deseadas. No se consi
 - Captura de detalle frontal en memoria cuando la combinación CameraX admite ImageCapture.
 - Flash LED trasero y simulación frontal mediante pantalla.
 - Perfil local privado basado en landmarks y medidas normalizadas.
-- Escaneo multivista preliminar con tres capturas estabilizadas: frontal y dos giros. El flujo intenta registrar automáticamente una vista después de detectar suficientes fotogramas estables; también permite un intento manual.
+- Escaneo multivista preliminar con tres capturas estabilizadas: frontal y dos giros. El registro automático exige cinco o más fotogramas y estabilidad temporal de referencias de ojos, mejillas, cejas y contorno; también permite un intento manual.
+- Pruebas unitarias de geometría de guías y estabilidad temporal.
 - CI con pruebas unitarias y ensamblado de APK debug.
 
 ## Parcial o limitado
