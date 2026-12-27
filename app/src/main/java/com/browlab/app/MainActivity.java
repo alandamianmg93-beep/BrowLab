@@ -92,16 +92,18 @@ public final class MainActivity extends ComponentActivity {
         final int rawImageWidth;
         final int rawImageHeight;
         final int rotationDegrees;
+        final String cropRectSummary;
         final long previewTransformVersion;
 
         FrameTransform(Matrix matrix, long cameraRequestId,
                        int rawImageWidth, int rawImageHeight, int rotationDegrees,
-                       long previewTransformVersion) {
+                       String cropRectSummary, long previewTransformVersion) {
             this.matrix = matrix == null ? null : new Matrix(matrix);
             this.cameraRequestId = cameraRequestId;
             this.rawImageWidth = rawImageWidth;
             this.rawImageHeight = rawImageHeight;
             this.rotationDegrees = rotationDegrees;
+            this.cropRectSummary = cropRectSummary;
             this.previewTransformVersion = previewTransformVersion;
         }
     }
@@ -651,13 +653,22 @@ public final class MainActivity extends ComponentActivity {
                         previewCoordinates[i * 2], previewCoordinates[i * 2 + 1]));
             }
 
-            if (!arePreviewAnchorsPlausible(points)) {
+            String alignmentRejection = previewAnchorRejectionReason(points);
+            if (alignmentRejection != null) {
+                String diagnostic = buildAlignmentDiagnostic(
+                        alignmentRejection, points, frameTransform, matrixValues);
+                long diagnosticNow = SystemClock.uptimeMillis();
+                if (diagnosticNow - lastAlignmentDiagnosticLogMs > 1200L) {
+                    lastAlignmentDiagnosticLogMs = diagnosticNow;
+                    android.util.Log.w("BrowLabAlignment", diagnostic);
+                }
                 runOnUiThread(() -> {
                     if (frameTransform.cameraRequestId != cameraRequestId.get()
                             || frameTransform.previewTransformVersion != previewTransformVersion.get()) return;
                     overlayView.clearFace();
                     if (!scanMode) {
-                        statusText.setText("Alineación facial fuera del marco esperado · guías ocultas por seguridad.");
+                        statusText.setText("Guías pausadas: " + alignmentRejection
+                                + " · no depiles siguiendo una guía hasta recuperar la alineación.");
                     }
                 });
                 return;
@@ -680,18 +691,35 @@ public final class MainActivity extends ComponentActivity {
      * visible preview or the nose/cheek topology is implausible. Scan landmarks
      * remain available in detector coordinates; only the screen overlay is hidden.
      */
-    private boolean arePreviewAnchorsPlausible(Map<Integer, PointF> points) {
-        if (points == null || previewView == null
-                || previewView.getWidth() <= 0 || previewView.getHeight() <= 0) return false;
+    private long lastAlignmentDiagnosticLogMs = 0L;
+
+    /**
+     * Returns the precise reason an overlay frame was rejected. The checks are
+     * intentionally conservative: this method never repairs coordinates or
+     * relaxes the safety gate; it only makes the failure diagnosable.
+     */
+    private String previewAnchorRejectionReason(Map<Integer, PointF> points) {
+        if (points == null) return "faltan puntos faciales";
+        if (previewView == null || previewView.getWidth() <= 0 || previewView.getHeight() <= 0) {
+            return "el visor todavía no tiene dimensiones válidas";
+        }
+
         int[] critical = {1, 33, 133, 234, 263, 362, 454};
+        String[] names = {"nariz", "ojo exterior izquierdo", "ojo interior izquierdo",
+                "mejilla izquierda", "ojo exterior derecho", "ojo interior derecho",
+                "mejilla derecha"};
         float margin = dp(18f);
         float maxX = previewView.getWidth() + margin;
         float maxY = previewView.getHeight() + margin;
-        for (int index : critical) {
-            PointF point = points.get(index);
-            if (point == null || !Float.isFinite(point.x) || !Float.isFinite(point.y)
-                    || point.x < -margin || point.y < -margin
-                    || point.x > maxX || point.y > maxY) return false;
+        for (int i = 0; i < critical.length; i++) {
+            PointF point = points.get(critical[i]);
+            if (point == null) return "no se recibió la referencia de " + names[i];
+            if (!Float.isFinite(point.x) || !Float.isFinite(point.y)) {
+                return "la referencia de " + names[i] + " produjo coordenadas no válidas";
+            }
+            if (point.x < -margin || point.y < -margin || point.x > maxX || point.y > maxY) {
+                return "la referencia de " + names[i] + " quedó fuera del visor";
+            }
         }
 
         PointF nose = points.get(1);
@@ -700,17 +728,47 @@ public final class MainActivity extends ComponentActivity {
         float cheekMinX = Math.min(cheekA.x, cheekB.x);
         float cheekMaxX = Math.max(cheekA.x, cheekB.x);
         float cheekSpan = cheekMaxX - cheekMinX;
-        if (cheekSpan < dp(35f)) return false;
+        if (cheekSpan < dp(35f)) {
+            return "las referencias de ambas mejillas quedaron demasiado juntas";
+        }
+
         float noseMargin = cheekSpan * 0.18f;
-        if (nose.x < cheekMinX - noseMargin || nose.x > cheekMaxX + noseMargin) return false;
+        if (nose.x < cheekMinX - noseMargin || nose.x > cheekMaxX + noseMargin) {
+            return "la nariz quedó fuera del intervalo de las mejillas; puede ser un giro lateral o un mapeo incorrecto";
+        }
 
         float eyeMargin = cheekSpan * 0.15f;
         int[] eyeAnchors = {33, 133, 263, 362};
         for (int index : eyeAnchors) {
             float x = points.get(index).x;
-            if (x < cheekMinX - eyeMargin || x > cheekMaxX + eyeMargin) return false;
+            if (x < cheekMinX - eyeMargin || x > cheekMaxX + eyeMargin) {
+                return "una referencia ocular no coincide con el intervalo de las mejillas";
+            }
         }
-        return true;
+        return null;
+    }
+
+    private String buildAlignmentDiagnostic(String reason, Map<Integer, PointF> points,
+                                            FrameTransform frame, float[] matrixValues) {
+        PointF nose = points.get(1);
+        PointF cheekA = points.get(234);
+        PointF cheekB = points.get(454);
+        String noseText = nose == null ? "missing"
+                : String.format(java.util.Locale.US, "%.1f,%.1f", nose.x, nose.y);
+        String cheekAText = cheekA == null ? "missing"
+                : String.format(java.util.Locale.US, "%.1f,%.1f", cheekA.x, cheekA.y);
+        String cheekBText = cheekB == null ? "missing"
+                : String.format(java.util.Locale.US, "%.1f,%.1f", cheekB.x, cheekB.y);
+        return "reason=" + reason
+                + " camera=" + (frontCameraActive ? "front" : "back")
+                + " raw=" + frame.rawImageWidth + "x" + frame.rawImageHeight
+                + " rotation=" + frame.rotationDegrees
+                + " crop=" + frame.cropRectSummary
+                + " preview=" + previewView.getWidth() + "x" + previewView.getHeight()
+                + " nose=" + noseText
+                + " cheek234=" + cheekAText
+                + " cheek454=" + cheekBText
+                + " matrix=" + java.util.Arrays.toString(matrixValues);
     }
 
     private void beginFacialScan() {
@@ -1265,6 +1323,7 @@ public final class MainActivity extends ComponentActivity {
                     imageProxy.getWidth(),
                     imageProxy.getHeight(),
                     rotation,
+                    imageProxy.getCropRect().toShortString(),
                     framePreviewTransformVersion));
             trimOldFrameTransforms();
             try {
