@@ -109,7 +109,7 @@ public class CaptureSessionTest {
         CaptureSession session = acceptedSession();
         String before = session.toSnapshot();
         try {
-            session.restoreSnapshot("BROWLAB_CAPTURE_SESSION_V1\\nEMPTY\\tFRONT\\nBAD\\tLEFT\\n");
+            session.restoreSnapshot("BROWLAB_CAPTURE_SESSION_V1\nEMPTY\tFRONT\nBAD\tLEFT\n");
             fail("Malformed snapshot must fail.");
         } catch (IllegalArgumentException expected) {
             assertEquals(before, session.toSnapshot());
