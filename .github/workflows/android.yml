@@ -98,6 +98,7 @@ jobs:
 
       - name: Verify APK and write build metadata
         run: |
+          set -o pipefail
           APK="app/build/outputs/apk/debug/app-debug.apk"
           test -s "$APK"
           APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
@@ -120,6 +121,19 @@ jobs:
             echo "certificate_sha256=$ACTUAL_CERT_SHA256"
             echo "note=Anatomical references for testing only. No hair segmentation or removal guidance."
           } > app/build/outputs/apk/debug/BrowLab-build-info.txt
+          python3 - <<'PYTEST' | tee -a app/build/outputs/apk/debug/BrowLab-build-info.txt
+          import pathlib, xml.etree.ElementTree as ET
+          paths = list(pathlib.Path("app/build/test-results/testDebugUnitTest").glob("TEST-*.xml"))
+          assert paths, "No unit-test reports found"
+          totals = {key: 0 for key in ("tests", "failures", "errors", "skipped")}
+          for path in paths:
+              root = ET.parse(path).getroot()
+              for key in totals:
+                  totals[key] += int(root.get(key, "0"))
+          for key, value in totals.items():
+              print(f"{key}={value}")
+          assert totals["tests"] > 0 and totals["failures"] == 0 and totals["errors"] == 0
+          PYTEST
           ls -lh "$APK" app/build/outputs/apk/debug/BrowLab-build-info.txt
 
       - name: Upload APK and build metadata

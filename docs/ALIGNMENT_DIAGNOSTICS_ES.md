@@ -31,3 +31,35 @@ Compartir el mensaje mostrado o la línea de Logcat permite distinguir un proble
 ## Criterio de aceptación
 
 No declarar resuelto el seguimiento hasta que los trazos coincidan visualmente con la misma anatomía en frontal, tres cuartos y ambos perfiles, y al cambiar de cámara/orientación sin saltos ni deriva. La CI verde solo confirma compilación y pruebas automatizadas; no sustituye esta comprobación en el REDMAGIC 9S Pro.
+
+## Versión 0.4 de prueba (27 de diciembre de 2026)
+
+- CameraX recibe coordenadas del buffer sin recortar y sin girar. BrowLab deshace el
+  giro de las coordenadas extraídas del fotograma vertical una sola vez.
+- El mapeo comprueba las cuatro esquinas del recorte y el espejo de la cámara activa.
+  Se reconfigura la cámara cuando cambia la orientación del dispositivo o el visor.
+- En Controles, abre **Probar alineación · ojos y nariz**. Comprueba primero que
+  los círculos coinciden con la nariz y las esquinas de los ojos. Toca el estado
+  para ver resolución, giro, recorte, dimensiones y retraso de procesamiento.
+- El vídeo en vivo se procesa secuencialmente; los fotogramas atrasados no se
+  dibujan. Si se pierde brevemente una detección estable, se atenúa la última
+  referencia durante un máximo de 160 ms. Es una referencia anterior, sin puntos
+  de intervención. No equivale a un detector de manos ni a reproyección 3D.
+- Los ajustes manuales pasan a coordenadas relativas a cada ojo. Se suspenden
+  cuando se pierde la continuidad y requieren revisión para retomarse.
+- El visor y las fotos comparten las referencias superiores e inferiores del
+  modelo facial. Se marcan inicio, cola y arco cuando este es distinguible.
+  Los diez puntos de cada ceja son vértices aproximados de la malla facial,
+  no límites de vello obtenidos por segmentación.
+- Importar vídeo analiza hasta 24 fotogramas localmente y sugiere candidatos
+  de frontal y giros opuestos a partir de la posición nasal y el detalle visual.
+  La persona decide a qué vista asignarlos y los acepta individualmente.
+- Una foto con giro frontal incompatible o perfiles que no son opuestos
+  permite revisar los resultados individuales sin reemplazar el perfil guardado.
+
+La compilación del primer cambio de cámara (commit 6d66fe84) y las pruebas de
+CameraX con Robolectric pasaron en el run 254. Falta validar físicamente en
+REDMAGIC 9S Pro la alineación, la iluminación, la estabilidad al girar y los
+resultados del vídeo. El APK continúa siendo de evaluación. Todavía no existe
+segmentación de vello, reconstrucción 3D fusionada, asistente conversacional
+ni modo de depilación validado.

@@ -4,9 +4,7 @@ import android.app.Activity;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.graphics.Color;
-import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.MediaStore;
@@ -25,18 +23,23 @@ import androidx.activity.result.contract.ActivityResultContracts;
 
 import java.io.File;
 import java.io.FileOutputStream;
-import java.util.ArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.List;
 
 /**
  * First native intake screen: captures/imports the three required views and accepts
- * video as a source of manually reviewable frame candidates. No face-analysis result
- * is inferred here; the analysis pipeline consumes the accepted session in a later step.
+ * video as a source of manually reviewable frame candidates. Video pose and
+ * visual-quality cues suggest frames; the user assigns and accepts each view.
  */
 public final class CaptureIntakeActivity extends ComponentActivity {
     private static final String SESSION_PREFERENCES = "browlab_capture_session";
     private static final String SESSION_SNAPSHOT_KEY = "active_snapshot_v1";
-    private static final int[] VIEW_LABELS = {0, 1, 2};
+    private final ExecutorService videoWorker = Executors.newSingleThreadExecutor();
+    private Future<?> videoTask;
+    private long videoGeneration;
+    private android.app.Dialog candidateDialog;
     private final CaptureSession session = new CaptureSession();
     private final CaptureSession.View[] views = {
             CaptureSession.View.FRONT, CaptureSession.View.LEFT, CaptureSession.View.RIGHT
@@ -55,6 +58,10 @@ public final class CaptureIntakeActivity extends ComponentActivity {
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         for (int i = 0; i < 3; i++) {
+            if (savedInstanceState != null) {
+                String pending = savedInstanceState.getString("cameraUri_"+i);
+                if (pending != null) pendingCameraUris[i] = Uri.parse(pending);
+            }
             final int slot = i;
             cameraLaunchers[i] = registerForActivityResult(
                     new ActivityResultContracts.StartActivityForResult(),
@@ -69,10 +76,6 @@ public final class CaptureIntakeActivity extends ComponentActivity {
                     if (result.getResultCode() == Activity.RESULT_OK && result.getData() != null
                             && result.getData().getData() != null) {
                         Uri video = result.getData().getData();
-                        try {
-                            getContentResolver().takePersistableUriPermission(video,
-                                    Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                        } catch (Exception ignored) { }
                         extractVideoCandidates(video);
                     }
                 });
@@ -159,7 +162,7 @@ public final class CaptureIntakeActivity extends ComponentActivity {
         TextView title = text((index + 1) + ". " + labels[index], 16, Color.WHITE, true);
         card.addView(title);
         previews[index] = new ImageView(this);
-        previews[index].setScaleType(ImageView.ScaleType.CENTER_CROP);
+        previews[index].setScaleType(ImageView.ScaleType.FIT_CENTER);
         previews[index].setBackgroundColor(0xFF09121B);
         LinearLayout.LayoutParams imageParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(116));
@@ -211,6 +214,11 @@ public final class CaptureIntakeActivity extends ComponentActivity {
             intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
             cameraLaunchers[slot].launch(intent);
         } catch (Exception error) {
+            Uri abandoned = pendingCameraUris[slot];
+            pendingCameraUris[slot] = null;
+            if (abandoned != null) {
+                try { getContentResolver().delete(abandoned,null,null); } catch (Exception ignored) {}
+            }
             Toast.makeText(this, "No se pudo abrir la cámara: " + error.getMessage(),
                     Toast.LENGTH_LONG).show();
         }
@@ -226,11 +234,8 @@ public final class CaptureIntakeActivity extends ComponentActivity {
         try {
             Bitmap bitmap = decodeUri(uri);
             if (bitmap == null) throw new IllegalStateException("La cámara no devolvió una imagen legible.");
-            session.putUnassessed(views[slot], uri.toString(), CaptureSession.Source.PHONE_CAMERA,
+            replaceView(views[slot],uri,CaptureSession.Source.PHONE_CAMERA,bitmap,
                     "Indicadores visuales: " + assessBitmap(bitmap));
-            previews[slot].setImageBitmap(bitmap);
-            persistSession();
-            refreshUi();
         } catch (Exception error) {
             getContentResolver().delete(uri, null, null);
             Toast.makeText(this, "No se pudo leer la fotografía: " + error.getMessage(),
@@ -254,11 +259,8 @@ public final class CaptureIntakeActivity extends ComponentActivity {
         try {
             Bitmap bitmap = decodeUri(uri);
             if (bitmap == null) throw new IllegalStateException("No se pudo decodificar la imagen.");
-            session.putUnassessed(views[slot], uri.toString(), CaptureSession.Source.GALLERY_PHOTO,
+            replaceView(views[slot],uri,CaptureSession.Source.GALLERY_PHOTO,bitmap,
                     "Indicadores visuales: " + assessBitmap(bitmap));
-            previews[slot].setImageBitmap(bitmap);
-            persistSession();
-            refreshUi();
         } catch (Exception error) {
             Toast.makeText(this, "No se pudo importar la imagen: " + error.getMessage(),
                     Toast.LENGTH_LONG).show();
@@ -266,108 +268,156 @@ public final class CaptureIntakeActivity extends ComponentActivity {
     }
 
     private void extractVideoCandidates(Uri videoUri) {
-        MediaMetadataRetriever retriever = new MediaMetadataRetriever();
-        List<Bitmap> frames = new ArrayList<>();
-        try {
-            retriever.setDataSource(this, videoUri);
-            String durationValue = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
-            long durationMs = durationValue == null ? 0L : Long.parseLong(durationValue);
-            if (durationMs <= 0L) throw new IllegalStateException("El vídeo no tiene duración válida.");
-            if (durationMs > 10_000L) {
-                throw new IllegalStateException(
-                        "El vídeo debe durar 10 segundos o menos. Recorta el clip y vuelve a importarlo.");
+        if (videoTask != null) videoTask.cancel(true);
+        final long generation = ++videoGeneration;
+        android.app.ProgressDialog loading = new android.app.ProgressDialog(this);
+        loading.setTitle("Analizando vídeo");
+        loading.setMessage("Buscando frontal y giros laterales…");
+        loading.setProgressStyle(android.app.ProgressDialog.STYLE_HORIZONTAL);
+        loading.setCancelable(true);
+        loading.setOnCancelListener(d -> {
+            videoGeneration++;
+            if (videoTask != null) videoTask.cancel(true);
+        });
+        candidateDialog = loading;
+        loading.show();
+        videoTask = videoWorker.submit(() -> {
+            try {
+                List<ClipReview.Frame> frames = ClipReview.analyze(
+                        getApplicationContext(),videoUri,(index,total) -> runOnUiThread(() -> {
+                            if (generation != videoGeneration || isDestroyed()) return;
+                            loading.setMax(total);
+                            loading.setProgress(index);
+                        }));
+                runOnUiThread(() -> {
+                    if (generation != videoGeneration || isDestroyed() || isFinishing()) return;
+                    loading.dismiss();
+                    showVideoFrames(frames);
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    if (generation != videoGeneration || isDestroyed() || isFinishing()) return;
+                    loading.dismiss();
+                    Toast.makeText(this,"No se pudo analizar el vídeo: "+error.getMessage(),
+                            Toast.LENGTH_LONG).show();
+                });
             }
-            long sampleCount = 12L;
-            for (int i = 0; i < sampleCount; i++) {
-                long timeMs = Math.min(durationMs - 1, (durationMs * (i + 1)) / (sampleCount + 1));
-                Bitmap frame = retriever.getFrameAtTime(timeMs * 1000L,
-                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
-                if (frame != null) frames.add(frame);
-            }
-            if (frames.isEmpty()) throw new IllegalStateException("No se pudieron extraer fotogramas.");
-            showVideoFrames(frames);
-        } catch (Exception error) {
-            for (Bitmap frame : frames) if (!frame.isRecycled()) frame.recycle();
-            Toast.makeText(this, "No se pudo analizar el vídeo: " + error.getMessage(),
-                    Toast.LENGTH_LONG).show();
-        } finally {
-            try { retriever.release(); } catch (Exception ignored) { }
-        }
+        });
     }
 
-    private void showVideoFrames(List<Bitmap> frames) {
+    private void showVideoFrames(List<ClipReview.Frame> frames) {
         android.app.Dialog dialog = new android.app.Dialog(this);
+        candidateDialog = dialog;
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(16), dp(14), dp(16), dp(14));
+        content.setPadding(dp(16),dp(14),dp(16),dp(14));
         content.setBackgroundColor(0xFF101B27);
-        TextView heading = text("ELIGE UN FOTOGRAMA", 17, Color.WHITE, true);
-        content.addView(heading);
-        TextView hint = text("Toca un fotograma y asígnalo a la vista correspondiente. "
-                + "La selección final siempre requiere tu revisión.", 12, 0xFFB6C7D3, false);
-        content.addView(hint);
+        content.addView(text("Vistas del vídeo",20,Color.WHITE,true));
+        int suggested = 0;
+        for (ClipReview.Frame frame : frames) if (frame.suggested) suggested++;
+        content.addView(text(suggested + "/3 direcciones sugeridas. Toca una imagen y asigna su vista. "
+                + "Las flechas indican hacia dónde apunta la nariz en la imagen, no el lado anatómico. "
+                + "Si falta una vista, puedes añadir una foto sin repetir las demás.",13,0xFFB6C7D3,false));
         ScrollView scroll = new ScrollView(this);
         LinearLayout grid = new LinearLayout(this);
         grid.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(grid);
-        for (int i = 0; i < frames.size(); i++) {
-            final Bitmap frame = frames.get(i);
-            final int frameNumber = i;
+        java.util.Map<ClipReview.Frame,CaptureSession.View> assigned = new java.util.HashMap<>();
+        for (ClipReview.Frame frame : frames) {
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            TextView heading = text(frame.label(),14,frame.suggested?0xFF55DDE8:Color.WHITE,true);
+            card.addView(heading);
             ImageView image = new ImageView(this);
-            image.setImageBitmap(frame);
-            image.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, dp(150));
-            p.topMargin = dp(8);
-            grid.addView(image, p);
-            image.setOnClickListener(v -> {
-                new android.app.AlertDialog.Builder(this)
-                        .setTitle("Asignar fotograma")
-                        .setItems(labels, (d, which) -> saveVideoFrame(frame, views[which], frameNumber))
-                        .show();
-            });
+            image.setImageBitmap(frame.thumbnail);
+            image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            card.addView(image,new LinearLayout.LayoutParams(-1,dp(180)));
+            card.addView(text(frame.note,11,0xFFB6C7D3,false));
+            Button choose = button("ASIGNAR A UNA VISTA");
+            card.addView(choose,new LinearLayout.LayoutParams(-1,dp(45)));
+            View.OnClickListener assign = v -> new android.app.AlertDialog.Builder(this)
+                    .setTitle("Asignar fotograma")
+                    .setItems(labels,(d,which) -> {
+                        CaptureSession.View old = assigned.get(frame);
+                        if (old != null && old != views[which]) {
+                            Toast.makeText(this,"Selecciona un fotograma distinto para cada vista.",Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        if (saveVideoFrame(frame,views[which])) {
+                            assigned.put(frame,views[which]);
+                            heading.setText(frame.label()+" · "+labels[which]);
+                        }
+                    }).show();
+            choose.setOnClickListener(assign);
+            image.setOnClickListener(assign);
+            grid.addView(card,new LinearLayout.LayoutParams(-1,-2));
         }
-        LinearLayout.LayoutParams scrollParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(420));
-        scrollParams.topMargin = dp(10);
-        content.addView(scroll, scrollParams);
-        Button close = button("CERRAR");
+        content.addView(scroll,new LinearLayout.LayoutParams(-1,0,1f));
+        Button close = button("VOLVER A LAS TRES VISTAS");
         close.setOnClickListener(v -> dialog.dismiss());
-        content.addView(close);
+        content.addView(close,new LinearLayout.LayoutParams(-1,dp(48)));
         dialog.setContentView(content);
-        if (dialog.getWindow() != null) dialog.getWindow().setLayout(
-                getResources().getDisplayMetrics().widthPixels - dp(28), -2);
-        dialog.setOnDismissListener(d -> {
-            for (Bitmap frame : frames) if (!frame.isRecycled()) frame.recycle();
-        });
         dialog.show();
-        if (dialog.getWindow() != null) dialog.getWindow().setLayout(
-                getResources().getDisplayMetrics().widthPixels - dp(28), -2);
+        if (dialog.getWindow()!=null) dialog.getWindow().setLayout(
+                getResources().getDisplayMetrics().widthPixels-dp(24),
+                Math.round(getResources().getDisplayMetrics().heightPixels*.82f));
     }
 
-    private void saveVideoFrame(Bitmap frame, CaptureSession.View view, int frameNumber) {
-        File directory = new File(getFilesDir(), "capture_frames");
-        if (!directory.exists() && !directory.mkdirs()) {
-            Toast.makeText(this, "No se pudo guardar el fotograma.", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        File output = new File(directory, view.name().toLowerCase() + "_" + frameNumber + ".jpg");
-        try (FileOutputStream stream = new FileOutputStream(output)) {
-            if (!frame.compress(Bitmap.CompressFormat.JPEG, 95, stream)) {
-                throw new IllegalStateException("Falló la compresión JPEG.");
+    private boolean saveVideoFrame(ClipReview.Frame frame,CaptureSession.View view) {
+        File directory = new File(getFilesDir(),"capture_frames");
+        File output = null;
+        try {
+            if (!directory.exists() && !directory.mkdirs()) throw new IllegalStateException("No hay destino local");
+            output = File.createTempFile(view.name().toLowerCase()+"_",".jpg",directory);
+            try (FileOutputStream stream = new FileOutputStream(output)) {
+                stream.write(frame.jpeg);
+                stream.getFD().sync();
             }
-            stream.flush();
-            session.putUnassessed(view, Uri.fromFile(output).toString(), CaptureSession.Source.VIDEO_FRAME,
-                    "Indicadores visuales: " + assessBitmap(frame));
-            ImageView preview = previews[indexOf(view)];
-            preview.setImageBitmap(BitmapFactory.decodeFile(output.getAbsolutePath()));
-            persistSession();
-            refreshUi();
-            Toast.makeText(this, "Fotograma asignado a " + labels[indexOf(view)],
-                    Toast.LENGTH_SHORT).show();
+            Uri uri = Uri.fromFile(output);
+            Bitmap bitmap = decodeUri(uri);
+            replaceView(view,uri,CaptureSession.Source.VIDEO_FRAME,bitmap,
+                    frame.label()+" · "+frame.note);
+            return true;
         } catch (Exception error) {
-            Toast.makeText(this, "No se pudo guardar el fotograma: " + error.getMessage(),
-                    Toast.LENGTH_LONG).show();
+            if (output != null) output.delete();
+            Toast.makeText(this,"No se pudo guardar el fotograma: "+error.getMessage(),Toast.LENGTH_LONG).show();
+            return false;
+        }
+    }
+
+    private void replaceView(CaptureSession.View view,Uri uri,CaptureSession.Source source,
+                             Bitmap bitmap,String note) {
+        for (CaptureSession.View other : views) {
+            CaptureSession.ImageEntry existing = session.get(other);
+            if (other != view && existing != null && existing.uri.equals(uri.toString())) {
+                throw new IllegalArgumentException("Selecciona una imagen diferente para cada vista.");
+            }
+        }
+        CaptureSession.ImageEntry previous = session.get(view);
+        session.putUnassessed(view,uri.toString(),source,note);
+        previews[indexOf(view)].setImageBitmap(bitmap);
+        persistSession();
+        refreshUi();
+        if (previous != null && !previous.uri.equals(uri.toString())) {
+            for (CaptureSession.View other : views) {
+                CaptureSession.ImageEntry entry = session.get(other);
+                if (entry != null && entry.uri.equals(previous.uri)) return;
+            }
+            releaseSelection(previous);
+        }
+    }
+
+    private void releaseSelection(CaptureSession.ImageEntry entry) {
+        Uri uri = Uri.parse(entry.uri);
+        try {
+            switch (entry.source) {
+                case PHONE_CAMERA: getContentResolver().delete(uri,null,null); break;
+                case GALLERY_PHOTO: getContentResolver().releasePersistableUriPermission(
+                        uri,Intent.FLAG_GRANT_READ_URI_PERMISSION); break;
+                case VIDEO_FRAME: deleteOwnedVideoFrame(uri); break;
+            }
+        } catch (Exception error) {
+            android.util.Log.w("BrowLabCapture","No se pudo liberar el recurso anterior",error);
         }
     }
 
@@ -391,9 +441,7 @@ public final class CaptureIntakeActivity extends ComponentActivity {
     }
 
     private Bitmap decodeUri(Uri uri) throws Exception {
-        try (java.io.InputStream input = getContentResolver().openInputStream(uri)) {
-            return input == null ? null : BitmapFactory.decodeStream(input);
-        }
+        return LocalImage.decode(this,uri,1200);
     }
 
     private int indexOf(CaptureSession.View view) {
@@ -497,7 +545,19 @@ public final class CaptureIntakeActivity extends ComponentActivity {
         if (changed) persistSession();
     }
 
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        for (int i=0;i<3;i++) {
+            if (pendingCameraUris[i]!=null) out.putString("cameraUri_"+i,pendingCameraUris[i].toString());
+        }
+        persistSession();
+    }
+
     @Override protected void onDestroy() {
+        videoGeneration++;
+        if (videoTask != null) videoTask.cancel(true);
+        videoWorker.shutdownNow();
+        if (candidateDialog != null) candidateDialog.dismiss();
         persistSession();
         super.onDestroy();
     }

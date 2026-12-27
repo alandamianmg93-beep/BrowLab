@@ -240,8 +240,14 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
 
             JSONObject profile = buildProfile(results);
             if (destroyed || Thread.currentThread().isInterrupted()) return;
-            boolean saved = FacialProfileStore.save(this, profile);
-            runOnUiThread(() -> showResults(results, saved));
+            boolean consistent = ViewOrientationAssessor.classifyFront(results.get(0).noseOffset)
+                    == ViewOrientationAssessor.Classification.FRONT_CANDIDATE
+                    && ViewOrientationAssessor.profilesPointInOppositeImageDirections(
+                            results.get(1).noseOffset,results.get(2).noseOffset);
+            // Inconsistent candidate views can still be inspected independently.
+            // They must not silently replace the previously saved facial profile.
+            boolean saved = consistent && FacialProfileStore.save(this, profile);
+            runOnUiThread(() -> showResults(results, saved, consistent));
         } catch (Exception error) {
             showFailure(error.getMessage() == null ? "Ocurrió un error al analizar las fotografías." : error.getMessage());
         } finally {
@@ -378,11 +384,12 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         });
     }
 
-    private void showResults(List<ViewResult> results, boolean saved) {
+    private void showResults(List<ViewResult> results, boolean saved, boolean consistent) {
         if (destroyed) return;
         progress.setVisibility(android.view.View.GONE);
         status.setText(saved
                 ? "Análisis facial completado. El perfil derivado quedó guardado localmente."
+                : !consistent ? "Revisa las vistas indicadas. Se muestran las observaciones; el perfil anterior se conserva."
                 : "Se detectaron las tres vistas, pero el perfil no superó la validación de almacenamiento.");
         String[] labels = {"Frontal", "Izquierda", "Derecha"};
         for (int i = 0; i < results.size(); i++) {
@@ -494,6 +501,12 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                 12, 0xFF91A8B8, false);
         scope.setPadding(0, dp(18), 0, 0);
         resultList.addView(scope);
+
+        Button revise = new Button(this);
+        revise.setText("REVISAR O REEMPLAZAR UNA VISTA");
+        revise.setAllCaps(false);
+        resultList.addView(revise,new LinearLayout.LayoutParams(-1,dp(48)));
+        revise.setOnClickListener(v -> finish());
 
         Button liveButton = new Button(this);
         liveButton.setText("ABRIR VISTA EN VIVO");
