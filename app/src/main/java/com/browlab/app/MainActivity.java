@@ -33,8 +33,6 @@ import androidx.annotation.OptIn;
 import androidx.camera.core.Camera;
 import androidx.camera.core.CameraSelector;
 import androidx.camera.core.ImageAnalysis;
-import androidx.camera.core.ImageCapture;
-import androidx.camera.core.ImageCaptureException;
 import androidx.camera.core.ImageProxy;
 import androidx.camera.core.Preview;
 import androidx.camera.core.UseCaseGroup;
@@ -42,8 +40,6 @@ import androidx.camera.core.ViewPort;
 import androidx.camera.lifecycle.ProcessCameraProvider;
 import androidx.camera.view.PreviewView;
 import androidx.camera.view.TransformExperimental;
-import androidx.camera.view.transform.CoordinateTransform;
-import androidx.camera.view.transform.ImageProxyTransformFactory;
 import androidx.camera.view.transform.OutputTransform;
 import androidx.core.content.ContextCompat;
 
@@ -51,7 +47,6 @@ import com.google.common.util.concurrent.ListenableFuture;
 import com.google.mediapipe.framework.image.BitmapImageBuilder;
 import com.google.mediapipe.framework.image.MPImage;
 import com.google.mediapipe.tasks.core.BaseOptions;
-import com.google.mediapipe.tasks.vision.core.ImageProcessingOptions;
 import com.google.mediapipe.tasks.vision.core.RunningMode;
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker;
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult;
@@ -69,43 +64,35 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.ConcurrentHashMap;
 
 /** First BrowLab prototype: live face landmarks and preliminary eyebrow perimeter guides. */
 @OptIn(markerClass = TransformExperimental.class)
 public final class MainActivity extends ComponentActivity {
     private static final int CAMERA_PERMISSION_REQUEST = 4101;
     private final ExecutorService cameraExecutor = Executors.newSingleThreadExecutor();
-    private final ExecutorService captureExecutor = Executors.newSingleThreadExecutor();
-    private static final int MAX_PENDING_FRAME_TRANSFORMS = 16;
     private static final int[] SCAN_STABILITY_LANDMARKS = {
             1, 10, 33, 55, 63, 70, 105, 133, 152,
             234, 263, 276, 282, 293, 300, 334, 362, 454
     };
-    private final AtomicLong lastTimestamp = new AtomicLong(0L);
-    private final AtomicLong cameraRequestId = new AtomicLong(0L);
-    private final AtomicLong previewTransformVersion = new AtomicLong(0L);
-    private final ConcurrentHashMap<Long, FrameTransform> frameTransforms = new ConcurrentHashMap<>();
+    private long lastTimestamp;
+    private final AtomicLong cameraRequestId = new AtomicLong();
+    private volatile PreviewTarget previewTarget;
+    private int boundWidth, boundHeight, boundRotation;
+    private boolean started;
+    private final Runnable refreshTarget = this::refreshPreviewOutputTransform;
+    private final Runnable rebind = this::rebindIfNeeded;
 
-    private static final class FrameTransform {
-        final Matrix matrix;
-        final long cameraRequestId;
-        final int rawImageWidth;
-        final int rawImageHeight;
-        final int rotationDegrees;
-        final String cropRectSummary;
-        final long previewTransformVersion;
-
-        FrameTransform(Matrix matrix, long cameraRequestId,
-                       int rawImageWidth, int rawImageHeight, int rotationDegrees,
-                       String cropRectSummary, long previewTransformVersion) {
-            this.matrix = matrix == null ? null : new Matrix(matrix);
-            this.cameraRequestId = cameraRequestId;
-            this.rawImageWidth = rawImageWidth;
-            this.rawImageHeight = rawImageHeight;
-            this.rotationDegrees = rotationDegrees;
-            this.cropRectSummary = cropRectSummary;
-            this.previewTransformVersion = previewTransformVersion;
+    private static final class PreviewTarget {
+        final OutputTransform output;
+        final long request;
+        final int width, height;
+        final boolean front;
+        PreviewTarget(OutputTransform output, long request, int width, int height, boolean front) {
+            this.output = output;
+            this.request = request;
+            this.width = width;
+            this.height = height;
+            this.front = front;
         }
     }
 
@@ -114,21 +101,15 @@ public final class MainActivity extends ComponentActivity {
     private TextView statusText;
     private FaceLandmarker faceLandmarker;
     private ProcessCameraProvider cameraProvider;
-    private ImageCapture imageCapture;
     private Camera activeCamera;
     private Button flashButton;
     private Button cameraSwitchButton;
-    private volatile Bitmap lastBrowCapture;
     private View screenFlashView;
-    private Button detailCaptureButton;
-    private boolean detailCaptureInProgress = false;
     private float previousScreenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
     private boolean screenFlashActive = false;
     private boolean frontCameraActive = true;
-    private volatile OutputTransform previewOutputTransform;
     private boolean showContours = true;
     private boolean showPoints = true;
-    private volatile List<float[]> latestFaceLandmarks = new ArrayList<>();
     private volatile float[] latestFacePoseMatrix;
     private final ArrayDeque<List<float[]>> recentLandmarkFrames = new ArrayDeque<>();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -200,14 +181,11 @@ public final class MainActivity extends ComponentActivity {
                 refreshPreviewOutputTransform();
             } else {
                 invalidatePreviewOutputTransform();
-                if (overlayView != null) overlayView.clearFace();
             }
         });
         previewView.addOnLayoutChangeListener((view, left, top, right, bottom,
                                                oldLeft, oldTop, oldRight, oldBottom) -> {
-            if (previewView.getPreviewStreamState().getValue() == PreviewView.StreamState.STREAMING) {
-                refreshPreviewOutputTransform();
-            }
+            if (configurationChanged()) scheduleRebind();
         });
         root.addView(previewView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
@@ -216,42 +194,29 @@ public final class MainActivity extends ComponentActivity {
         root.addView(overlayView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(dp(18), dp(14), dp(18), dp(12));
-        header.setBackground(panelBackground(0xD90A1420, 0x5539D9E8, 24));
-        LinearLayout brand = new LinearLayout(this);
-        brand.setOrientation(LinearLayout.VERTICAL);
-        TextView title = new TextView(this);
-        title.setText("BROWLAB");
-        title.setTextColor(Color.WHITE);
-        title.setTextSize(20);
-        title.setLetterSpacing(0.18f);
-        title.setTypeface(null, android.graphics.Typeface.BOLD);
-        brand.addView(title);
-        TextView subtitle = new TextView(this);
-        subtitle.setText("FACIAL DESIGN STUDIO");
-        subtitle.setTextColor(0xFF83A7B8);
-        subtitle.setTextSize(9);
-        subtitle.setLetterSpacing(0.16f);
-        LinearLayout.LayoutParams subtitleParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        subtitleParams.topMargin = dp(2);
-        brand.addView(subtitle, subtitleParams);
-        header.addView(brand, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        flashButton = makeButton("Luz");
+        flashButton.setEnabled(false);
+        flashButton.setOnClickListener(v -> toggleFlashMode());
+        FrameLayout.LayoutParams light = new FrameLayout.LayoutParams(dp(88), dp(48),
+                Gravity.TOP | Gravity.START);
+        light.setMargins(dp(10), dp(8), dp(10), 0);
+        root.addView(flashButton, light);
 
-        cameraSwitchButton = makeButton("↻  CAMBIAR");
+        cameraSwitchButton = makeButton("↻  Cámara");
         cameraSwitchButton.setTextSize(12);
         cameraSwitchButton.setOnClickListener(v -> switchCamera());
-        header.addView(cameraSwitchButton, new LinearLayout.LayoutParams(dp(116), dp(44)));
+        FrameLayout.LayoutParams swap = new FrameLayout.LayoutParams(dp(104), dp(48),
+                Gravity.BOTTOM | Gravity.END);
+        swap.setMargins(dp(10),0,dp(10),dp(10));
+        root.addView(cameraSwitchButton, swap);
 
-        FrameLayout.LayoutParams headerParams = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP);
-        headerParams.setMargins(dp(12), dp(10), dp(12), 0);
-        root.addView(header, headerParams);
+        android.widget.ImageView logo = new android.widget.ImageView(this);
+        logo.setImageResource(com.browlab.app.R.drawable.ic_browlab);
+        logo.setAlpha(.72f);
+        logo.setContentDescription("BrowLab");
+        FrameLayout.LayoutParams mark = new FrameLayout.LayoutParams(dp(40),dp(40),Gravity.TOP|Gravity.END);
+        mark.setMargins(dp(12),dp(12),dp(12),0);
+        root.addView(logo,mark);
 
         LinearLayout bottomPanel = new LinearLayout(this);
         bottomPanel.setOrientation(LinearLayout.VERTICAL);
@@ -286,8 +251,17 @@ public final class MainActivity extends ComponentActivity {
         FrameLayout.LayoutParams statusParams = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP);
-        statusParams.setMargins(dp(14), dp(78), dp(14), 0);
+        statusText.setGravity(Gravity.CENTER);
+        statusText.setTextSize(12);
+        statusText.setMaxLines(3);
+        statusText.setContentDescription(null);
+        statusParams.setMargins(dp(12), dp(62), dp(12), 0);
         root.addView(statusText, statusParams);
+        statusText.setOnClickListener(v -> new android.app.AlertDialog.Builder(this)
+                .setTitle("Alineación del vídeo")
+                .setMessage(diagnostic + "\n\nEl recorte y la rotación son comprobaciones técnicas. "
+                        + "Verifica los puntos con ambos ojos y la nariz visibles.")
+                .setPositiveButton("Cerrar", null).show());
 
         scanButton = makeButton("REGISTRAR VISTAS DEL ROSTRO");
         scanButton.setTextSize(13);
@@ -304,25 +278,6 @@ public final class MainActivity extends ComponentActivity {
             }
             setControlsExpanded(false);
         });
-
-        LinearLayout toolsRow = new LinearLayout(this);
-        toolsRow.setOrientation(LinearLayout.HORIZONTAL);
-        toolsRow.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams toolsParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(46));
-        toolsParams.topMargin = dp(9);
-        bottomPanel.addView(toolsRow, toolsParams);
-
-        flashButton = makeButton("FLASH");
-        flashButton.setOnClickListener(v -> toggleFlashMode());
-        toolsRow.addView(flashButton, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.MATCH_PARENT, 1f));
-
-        // The live viewer is a continuous video-analysis surface, not a photo mode.
-        // Still-photo capture belongs only to the dedicated photo-intake flow.
-        detailCaptureButton = makeButton("CAPTURAR DETALLE");
-        detailCaptureButton.setVisibility(View.GONE);
-        detailCaptureButton.setEnabled(false);
 
         LinearLayout editRow = new LinearLayout(this);
         editRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -354,14 +309,48 @@ public final class MainActivity extends ComponentActivity {
 
         Button deleteProfileButton = makeButton("BORRAR PERFIL");
         deleteProfileButton.setOnClickListener(v -> {
-            boolean deleted = FacialProfileStore.delete(this);
-            statusText.setText(deleted ? "Perfil facial eliminado de este dispositivo."
-                    : "No se pudo eliminar el perfil facial.");
+            new android.app.AlertDialog.Builder(this)
+                    .setTitle("¿Borrar el perfil facial?")
+                    .setMessage("La sesión de fotos se conserva por separado.")
+                    .setNegativeButton("Cancelar", null)
+                    .setPositiveButton("Borrar", (dialog, which) -> android.widget.Toast.makeText(this,
+                            FacialProfileStore.delete(this) ? "Perfil eliminado" : "No se pudo eliminar",
+                            android.widget.Toast.LENGTH_LONG).show()).show();
         });
         LinearLayout.LayoutParams deleteParams = new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.MATCH_PARENT, 1f);
         deleteParams.leftMargin = dp(8);
         editRow.addView(deleteProfileButton, deleteParams);
+
+        LinearLayout adjustments = new LinearLayout(this);
+        Button edit = makeButton("EDITAR PUNTOS");
+        edit.setOnClickListener(v -> {
+            if (overlayView.hasSuspendedEdits()) {
+                new android.app.AlertDialog.Builder(this)
+                        .setTitle("¿Retomar tus ajustes?")
+                        .setMessage("Se perdió la continuidad del rostro. Comprueba que sea la misma persona.")
+                        .setPositiveButton("Retomar", (dialog, which) -> overlayView.resumeEdits())
+                        .setNegativeButton("Mantener en pausa", null).show();
+                return;
+            }
+            boolean enabled = !edit.isSelected();
+            edit.setSelected(enabled);
+            edit.setText(enabled ? "BLOQUEAR PUNTOS" : "EDITAR PUNTOS");
+            overlayView.setEditing(enabled);
+            if (enabled) {
+                verifyAnchors = false;
+                overlayView.showAlignmentCheck(false);
+                showPoints = true;
+                overlayView.setShowPoints(true);
+                pointsButton.setText("PUNTOS  ON");
+                setControlsExpanded(false);
+            }
+        });
+        adjustments.addView(edit,new LinearLayout.LayoutParams(0,dp(48),1));
+        Button undo = makeButton("DESHACER AJUSTE");
+        undo.setOnClickListener(v -> overlayView.undo());
+        adjustments.addView(undo,new LinearLayout.LayoutParams(0,dp(48),1));
+        bottomPanel.addView(adjustments);
 
         Button diagnosticsButton = makeButton("PRUEBA DE FUNCIONAMIENTO");
         diagnosticsButton.setTextSize(11);
@@ -371,6 +360,15 @@ public final class MainActivity extends ComponentActivity {
         bottomPanel.addView(diagnosticsButton, diagnosticsParams);
         diagnosticsButton.setOnClickListener(v ->
                 startActivity(new Intent(this, DiagnosticsActivity.class)));
+
+        Button check = makeButton("PROBAR ALINEACIÓN · OJOS Y NARIZ");
+        check.setOnClickListener(v -> {
+            verifyAnchors = !verifyAnchors;
+            overlayView.showAlignmentCheck(verifyAnchors);
+            check.setText(verifyAnchors ? "VOLVER A LAS CEJAS" : "PROBAR ALINEACIÓN · OJOS Y NARIZ");
+            setControlsExpanded(false);
+        });
+        bottomPanel.addView(check, new LinearLayout.LayoutParams(-1, dp(48)));
 
         LinearLayout precisionRow = new LinearLayout(this);
         precisionRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -387,9 +385,11 @@ public final class MainActivity extends ComponentActivity {
                 {0xFF55E8F2, 0xFFFFFFFF},
                 {0xFFFF75D5, 0xFFFFE6F7},
                 {0xFFFFC857, 0xFFFFFFFF},
-                {0xFF8C9EFF, 0xFFE8EAFF}
+                {0xFF8C9EFF, 0xFFE8EAFF},
+                {0xFFFFFFFF, 0xFFFFFFFF},
+                {0xFF000000, 0xFF000000}
         };
-        final String[] paletteNames = {"CIAN", "MAGENTA", "DORADO", "VIOLETA"};
+        final String[] paletteNames = {"CIAN", "MAGENTA", "DORADO", "VIOLETA", "BLANCO", "NEGRO"};
         final int[] paletteIndex = {0};
         colorButton.setOnClickListener(v -> {
             paletteIndex[0] = (paletteIndex[0] + 1) % palettes.length;
@@ -405,7 +405,7 @@ public final class MainActivity extends ComponentActivity {
         precisionRow.addView(thicknessLabel);
         SeekBar thicknessSeek = new SeekBar(this);
         thicknessSeek.setMax(50);
-        thicknessSeek.setProgress(14);
+        thicknessSeek.setProgress(5);
         thicknessSeek.setProgressTintList(android.content.res.ColorStateList.valueOf(0xFF55E8F2));
         thicknessSeek.setThumbTintList(android.content.res.ColorStateList.valueOf(0xFF55E8F2));
         precisionRow.addView(thicknessSeek, new LinearLayout.LayoutParams(0,
@@ -427,7 +427,7 @@ public final class MainActivity extends ComponentActivity {
         });
 
         TextView note = new TextView(this);
-        note.setText("Arrastra cada punto para ajustar cada ceja por separado. Inicio, arco y cola son guías anatómicas preliminares; todavía no detectamos vello individual.");
+        note.setText("Activa Editar puntos para mover cada ceja por separado. Los puntos grandes indican inicio, arco si se distingue y cola. No detectan el borde del vello.");
         note.setTextColor(0xFF8FA4B5);
         note.setTextSize(10);
         note.setGravity(Gravity.CENTER);
@@ -445,31 +445,38 @@ public final class MainActivity extends ComponentActivity {
                 ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
         int panelMaxHeight = Math.round(getResources().getDisplayMetrics().heightPixels * 0.58f);
         FrameLayout.LayoutParams bottomParams = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, panelMaxHeight, Gravity.BOTTOM);
-        bottomParams.setMargins(dp(10), dp(8), dp(10), dp(62));
+                FrameLayout.LayoutParams.MATCH_PARENT, panelMaxHeight, Gravity.TOP);
+        bottomParams.setMargins(dp(10), dp(62), dp(10), dp(66));
+        root.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
+            int max = Math.round((b-t) * .62f);
+            if (bottomParams.height != max) {
+                bottomParams.height = max;
+                controlsScroll.setLayoutParams(bottomParams);
+            }
+        });
         controlsScroll.setVisibility(View.GONE);
         controlsPanel = controlsScroll;
         root.addView(controlsScroll, bottomParams);
 
-        controlsToggleButton = makeButton("CONTROLES  +");
+        controlsToggleButton = makeButton("Controles  ▾");
         controlsToggleButton.setTextSize(11);
         controlsToggleButton.setBackground(panelBackground(0xE610202D, 0xAA39D9E8, 18));
         controlsToggleButton.setOnClickListener(v ->
                 setControlsExpanded(controlsPanel.getVisibility() != View.VISIBLE));
         FrameLayout.LayoutParams toggleParams = new FrameLayout.LayoutParams(
-                dp(156), dp(46), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        toggleParams.setMargins(0, 0, 0, dp(10));
+                dp(132), dp(48), Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        toggleParams.setMargins(dp(42), dp(8), 0, 0);
         root.addView(controlsToggleButton, toggleParams);
 
         // Keep the primary image-analysis workflow visible without opening controls.
-        primaryAnalysisButton = makeButton("NUEVO ANÁLISIS · FOTOS / VÍDEO");
+        primaryAnalysisButton = makeButton("Analizar fotos o vídeo");
         primaryAnalysisButton.setTextSize(12);
         primaryAnalysisButton.setTypeface(null, android.graphics.Typeface.BOLD);
         primaryAnalysisButton.setTextColor(Color.rgb(4, 17, 25));
         primaryAnalysisButton.setBackground(panelBackground(0xFF55E4E8, 0xFF55E4E8, 18));
         FrameLayout.LayoutParams primaryAnalysisParams = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, dp(48), Gravity.BOTTOM);
-        primaryAnalysisParams.setMargins(dp(14), 0, dp(14), dp(62));
+        primaryAnalysisParams.setMargins(dp(10), 0, dp(122), dp(10));
         root.addView(primaryAnalysisButton, primaryAnalysisParams);
         primaryAnalysisButton.setOnClickListener(v ->
                 startActivity(new Intent(this, CaptureIntakeActivity.class)));
@@ -489,10 +496,10 @@ public final class MainActivity extends ComponentActivity {
                 canvas.saveLayer(0f, 0f, width, height, null);
                 canvas.drawColor(0xFFFFF8EE);
 
-                float ovalWidth = width * 0.90f;
-                float ovalHeight = height * 0.27f;
+                float ovalWidth = width * 0.95f;
+                float ovalHeight = height * (height > width ? .62f : .87f);
                 float centerX = width * 0.5f;
-                float centerY = height * 0.405f;
+                float centerY = height * .49f;
                 RectF viewingWindow = new RectF(
                         centerX - ovalWidth * 0.5f,
                         centerY - ovalHeight * 0.5f,
@@ -515,31 +522,114 @@ public final class MainActivity extends ComponentActivity {
         };
         screenFlashView.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
         screenFlashView.setVisibility(View.GONE);
-        screenFlashView.setClickable(true);
-        screenFlashView.setOnClickListener(v -> endScreenFlash());
-        root.addView(screenFlashView, new FrameLayout.LayoutParams(
+        // Light behind the controls, with gestures still reaching the overlay.
+        root.addView(screenFlashView, 1, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        EdgeInsets.apply(root);
         setContentView(root);
+    }
+
+    private float gestureStartX, gestureStartY;
+    private boolean canOpen;
+    @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+        if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) {
+            gestureStartX = event.getX();
+            gestureStartY = event.getY();
+            canOpen = gestureStartY < dp(105) && controlsPanel.getVisibility() != View.VISIBLE;
+        } else if (event.getActionMasked() == android.view.MotionEvent.ACTION_MOVE && canOpen
+                && event.getY() - gestureStartY > dp(44)
+                && Math.abs(event.getX() - gestureStartX) < dp(60)) {
+            canOpen = false;
+            android.view.MotionEvent cancel = android.view.MotionEvent.obtain(event);
+            cancel.setAction(android.view.MotionEvent.ACTION_CANCEL);
+            super.dispatchTouchEvent(cancel);
+            cancel.recycle();
+            setControlsExpanded(true);
+            return true;
+        }
+        return super.dispatchTouchEvent(event);
     }
 
     private void setControlsExpanded(boolean expanded) {
         if (controlsPanel == null || controlsToggleButton == null) return;
         controlsPanel.setVisibility(expanded ? View.VISIBLE : View.GONE);
-        controlsToggleButton.setText(expanded ? "OCULTAR  -" : "CONTROLES  +");
-        if (primaryAnalysisButton != null) {
-            primaryAnalysisButton.setVisibility(expanded ? View.GONE : View.VISIBLE);
-        }
-    }
-
-    private void refreshPreviewOutputTransform() {
-        OutputTransform transform = previewView.getOutputTransform();
-        previewOutputTransform = transform;
-        previewTransformVersion.incrementAndGet();
+        controlsToggleButton.setText(expanded ? "Cerrar  ▴" : "Controles  ▾");
+        statusText.setVisibility(expanded ? View.GONE : View.VISIBLE);
     }
 
     private void invalidatePreviewOutputTransform() {
-        previewOutputTransform = null;
-        previewTransformVersion.incrementAndGet();
+        previewTarget = null;
+        resetTracking();
+    }
+
+    private void refreshPreviewOutputTransform() {
+        mainHandler.removeCallbacks(refreshTarget);
+        if (!started || activeCamera == null || previewView.getDisplay() == null
+                || previewView.getPreviewStreamState().getValue() != PreviewView.StreamState.STREAMING) return;
+        if (configurationChanged()) {
+            scheduleRebind();
+            return;
+        }
+        OutputTransform output = previewView.getOutputTransform();
+        if (output == null) {
+            invalidatePreviewOutputTransform();
+            mainHandler.postDelayed(refreshTarget, 100);
+            return;
+        }
+        resetTracking();
+        previewTarget = new PreviewTarget(output, cameraRequestId.get(), boundWidth, boundHeight,
+                frontCameraActive);
+    }
+
+    private boolean configurationChanged() {
+        return previewView.getDisplay() != null && (previewView.getDisplay().getRotation() != boundRotation
+                || previewView.getWidth() != boundWidth || previewView.getHeight() != boundHeight);
+    }
+
+    private void scheduleRebind() {
+        if (activeCamera == null || !started) return;
+        invalidatePreviewOutputTransform();
+        mainHandler.removeCallbacks(rebind);
+        mainHandler.postDelayed(rebind, 100);
+    }
+
+    private void rebindIfNeeded() {
+        if (activeCamera == null || !started) return;
+        if (configurationChanged()) {
+            startCamera(frontCameraActive ? CameraSelector.DEFAULT_FRONT_CAMERA
+                    : CameraSelector.DEFAULT_BACK_CAMERA);
+        } else {
+            refreshPreviewOutputTransform();
+        }
+    }
+
+    private final android.hardware.display.DisplayManager.DisplayListener displayListener =
+            new android.hardware.display.DisplayManager.DisplayListener() {
+        @Override public void onDisplayAdded(int id) {}
+        @Override public void onDisplayRemoved(int id) {}
+        @Override public void onDisplayChanged(int id) {
+            if (previewView.getDisplay() != null && previewView.getDisplay().getDisplayId() == id
+                    && configurationChanged()) scheduleRebind();
+        }
+    };
+
+    @Override protected void onStart() {
+        super.onStart();
+        started = true;
+        getSystemService(android.hardware.display.DisplayManager.class)
+                .registerDisplayListener(displayListener, mainHandler);
+        previewView.post(refreshTarget);
+    }
+
+    @Override protected void onStop() {
+        started = false;
+        getSystemService(android.hardware.display.DisplayManager.class)
+                .unregisterDisplayListener(displayListener);
+        mainHandler.removeCallbacks(rebind);
+        mainHandler.removeCallbacks(refreshTarget);
+        if (screenFlashActive) endScreenFlash();
+        invalidatePreviewOutputTransform();
+        super.onStop();
     }
 
     private android.graphics.drawable.GradientDrawable panelBackground(int fill, int stroke, int radiusDp) {
@@ -571,16 +661,13 @@ public final class MainActivity extends ComponentActivity {
 
             FaceLandmarker.FaceLandmarkerOptions options = FaceLandmarker.FaceLandmarkerOptions.builder()
                     .setBaseOptions(baseOptions)
-                    .setRunningMode(RunningMode.LIVE_STREAM)
-                    .setNumFaces(1)
+                    .setRunningMode(RunningMode.VIDEO)
+                    .setNumFaces(2)
                     .setMinFaceDetectionConfidence(0.55f)
                     .setMinFacePresenceConfidence(0.55f)
                     .setMinTrackingConfidence(0.55f)
                     .setOutputFaceBlendshapes(false)
                     .setOutputFacialTransformationMatrixes(true)
-                    .setResultListener(this::onLandmarkerResult)
-                    .setErrorListener(error -> runOnUiThread(() ->
-                            statusText.setText("Error de seguimiento: " + error.getMessage())))
                     .build();
 
             faceLandmarker = FaceLandmarker.createFromOptions(this, options);
@@ -590,141 +677,98 @@ public final class MainActivity extends ComponentActivity {
         }
     }
 
-    private void onLandmarkerResult(FaceLandmarkerResult result, MPImage input) {
-        try {
-            FrameTransform frameTransform = frameTransforms.remove(result.timestampMs());
-            // Results can arrive after a camera switch. Never draw a result from the
-            // previous camera session over the new preview.
-            if (frameTransform == null
-                    || frameTransform.cameraRequestId != cameraRequestId.get()) {
-                return;
-            }
+    private final LiveContinuity continuity = new LiveContinuity();
+    private long lastGoodTime;
+    private String diagnostic = "Aún no hay vídeo";
+    private boolean verifyAnchors;
+    private final Runnable expireOverlay = () -> {
+        resetTracking();
+        if (!scanMode && started) statusText.setText("Seguimiento en pausa · centra el rostro");
+    };
 
-            List<List<NormalizedLandmark>> faces = result.faceLandmarks();
-            List<float[]> facialMatrices = result.facialTransformationMatrixes()
-                    .orElse(new ArrayList<>());
-            float[] poseMatrix = facialMatrices.isEmpty() ? null : facialMatrices.get(0);
-            latestFacePoseMatrix = FacialPoseMatrix.copyIfValid(poseMatrix);
-            if (faces == null || faces.isEmpty()) {
-                latestFacePoseMatrix = null;
-                runOnUiThread(() -> {
-                    if (frameTransform.cameraRequestId != cameraRequestId.get()
-                            || frameTransform.previewTransformVersion != previewTransformVersion.get()) return;
-                    overlayView.clearFace();
-                    latestFaceLandmarks = new ArrayList<>();
-                    synchronized (recentLandmarkFrames) { recentLandmarkFrames.clear(); }
-                    statusText.setText(scanMode
-                            ? "Busca tu rostro en la cámara trasera."
-                            : "Centra el rostro y mira hacia la cámara");
-                });
-                return;
-            }
-
-            List<NormalizedLandmark> face = faces.get(0);
-            List<float[]> snapshot = new ArrayList<>(face.size());
-            for (NormalizedLandmark landmark : face) {
-                snapshot.add(new float[]{landmark.x(), landmark.y(), landmark.z()});
-            }
-            latestFaceLandmarks = snapshot;
-            synchronized (recentLandmarkFrames) {
-                recentLandmarkFrames.addLast(snapshot);
-                while (recentLandmarkFrames.size() > 8) recentLandmarkFrames.removeFirst();
-            }
-
-            // PreviewView can refresh its output transform during layout. Do not
-            // discard valid MediaPipe results: the scanner needs them to build its
-            // temporal-stability window. Only suppress overlay drawing for stale maps.
-            if (frameTransform.previewTransformVersion != previewTransformVersion.get()
-                    || frameTransform.matrix == null) {
-                runOnUiThread(() -> {
-                    if (frameTransform.cameraRequestId == cameraRequestId.get()) {
-                        if (!scanMode) {
-                            overlayView.clearFace();
-                            statusText.setText("Preparando la alineación de cámara…");
-                        } else {
-                            statusText.setText("Rostro detectado · estabilizando captura…");
-                        }
-                    }
-                });
-                return;
-            }
-
-            int[] required = {
-                    70, 63, 105, 66, 107, 55, 65, 52, 53, 46,
-                    300, 293, 334, 296, 336, 285, 295, 282, 283, 276,
-                    133, 362, 98, 327, 33, 263, 1, 234, 454, 10, 152
-            };
-            float[] normalizedCoordinates = new float[required.length * 2];
-            for (int i = 0; i < required.length; i++) {
-                int index = required[i];
-                if (index < 0 || index >= face.size()) {
-                    throw new IllegalStateException("Falta el landmark facial " + index);
-                }
-                NormalizedLandmark landmark = face.get(index);
-                normalizedCoordinates[i * 2] = landmark.x();
-                normalizedCoordinates[i * 2 + 1] = landmark.y();
-            }
-
-            float[] matrixValues = new float[9];
-            frameTransform.matrix.getValues(matrixValues);
-            float[] previewCoordinates = BrowCoordinateMapper.mapUprightNormalizedPointsToPreview(
-                    normalizedCoordinates,
-                    frameTransform.rawImageWidth,
-                    frameTransform.rawImageHeight,
-                    frameTransform.rotationDegrees,
-                    matrixValues);
-
-            Map<Integer, PointF> points = new HashMap<>();
-            for (int i = 0; i < required.length; i++) {
-                points.put(required[i], new PointF(
-                        previewCoordinates[i * 2], previewCoordinates[i * 2 + 1]));
-            }
-
-            String alignmentRejection = previewAnchorRejectionReason(points);
-            if (alignmentRejection != null) {
-                String diagnostic = buildAlignmentDiagnostic(
-                        alignmentRejection, points, frameTransform, matrixValues);
-                long diagnosticNow = SystemClock.uptimeMillis();
-                if (diagnosticNow - lastAlignmentDiagnosticLogMs > 1200L) {
-                    lastAlignmentDiagnosticLogMs = diagnosticNow;
-                    android.util.Log.w("BrowLabAlignment", diagnostic);
-                }
-                runOnUiThread(() -> {
-                    if (frameTransform.cameraRequestId != cameraRequestId.get()
-                            || frameTransform.previewTransformVersion != previewTransformVersion.get()) return;
-                    overlayView.clearFace();
-                    if (!scanMode) {
-                        statusText.setText("Guías pausadas: " + alignmentRejection
-                                + " · no depiles siguiendo una guía hasta recuperar la alineación.");
-                    }
-                });
-                return;
-            }
-
-            runOnUiThread(() -> {
-                if (frameTransform.cameraRequestId != cameraRequestId.get()
-                        || frameTransform.previewTransformVersion != previewTransformVersion.get()) return;
-                overlayView.setFaceMappedToPreview(points);
-                if (!scanMode) statusText.setText(
-                        "Rostro detectado · referencias preliminares; vello aún no segmentado");
-            });
-        } finally {
-            input.close();
-        }
+    private void clearSamples() {
+        latestFacePoseMatrix = null;
+        recentLandmarkFrames.clear();
     }
 
-    /**
-     * Rejects an overlay frame when essential facial anchors map outside the
-     * visible preview or the nose/cheek topology is implausible. Scan landmarks
-     * remain available in detector coordinates; only the screen overlay is hidden.
-     */
-    private long lastAlignmentDiagnosticLogMs = 0L;
+    private void resetTracking() {
+        mainHandler.removeCallbacks(expireOverlay);
+        clearSamples();
+        continuity.clear();
+        overlayView.clearFace();
+    }
 
-    /**
-     * Returns the precise reason an overlay frame was rejected. The checks are
-     * intentionally conservative: this method never repairs coordinates or
-     * relaxes the safety gate; it only makes the failure diagnosable.
-     */
+    private void pauseFrame(PreviewTarget target, String message) {
+        if (target != previewTarget || !started) return;
+        resetTracking();
+        diagnostic = message;
+        if (!scanMode) statusText.setText(message);
+    }
+
+    // The worker delivers a complete observation. Pose, scanner window, view
+    // dimensions and displayed points only change together on the UI thread.
+    private void presentFrame(PreviewTarget target, long captured, String info,
+                              FaceLandmarkerResult result, Map<Integer, PointF> points) {
+        if (!started || target != previewTarget || target.request != cameraRequestId.get()) return;
+        long now = SystemClock.uptimeMillis();
+        if (now - captured >= LiveContinuity.MAX_AGE_MS) {
+            pauseFrame(target, "Fotograma atrasado · esperando vídeo");
+            return;
+        }
+        diagnostic = info + "\nRetraso de análisis: " + (now - captured) + " ms";
+        if (result.faceLandmarks().size() != 1) {
+            clearSamples();
+            if (result.faceLandmarks().isEmpty()
+                    && continuity.missing(now) == LiveContinuity.State.FADED) {
+                overlayView.setFaded(true);
+                mainHandler.removeCallbacks(expireOverlay);
+                mainHandler.postAtTime(expireOverlay, lastGoodTime + LiveContinuity.GHOST_MS);
+                if (!scanMode) statusText.setText("Señal perdida · referencia anterior");
+            } else {
+                resetTracking();
+                if (!scanMode) statusText.setText(result.faceLandmarks().isEmpty()
+                        ? "Centra el rostro en el visor" : "Hay varios rostros · deja solo uno en el visor");
+            }
+            return;
+        }
+        String reason = previewAnchorRejectionReason(points);
+        if (reason != null) {
+            pauseFrame(target, "Guías en pausa · " + reason);
+            diagnostic = info + "\n" + reason;
+            return;
+        }
+        PointF nose = points.get(1), a = points.get(234), b = points.get(454);
+        PointF left = points.get(33), right = points.get(263);
+        LiveContinuity.State state = continuity.observe(captured, now, nose.x, nose.y,
+                (float) Math.hypot(b.x - a.x, b.y - a.y), left.x, left.y, right.x, right.y);
+        if (state != LiveContinuity.State.TRACKING) {
+            clearSamples();
+            mainHandler.removeCallbacks(expireOverlay);
+            overlayView.clearFace();
+            if (!scanMode) statusText.setText("Comprobando posición…");
+            return;
+        }
+        if (scanMode) {
+            List<float[]> matrices = result.facialTransformationMatrixes()
+                    .orElse(java.util.Collections.emptyList());
+            latestFacePoseMatrix = matrices.isEmpty() ? null : FacialPoseMatrix.copyIfValid(matrices.get(0));
+            List<float[]> sample = new ArrayList<>();
+            for (NormalizedLandmark p : result.faceLandmarks().get(0)) {
+                sample.add(new float[]{p.x(), p.y(), p.z()});
+            }
+            recentLandmarkFrames.addLast(sample);
+            while (recentLandmarkFrames.size() > 8) recentLandmarkFrames.removeFirst();
+        }
+        lastGoodTime = captured;
+        mainHandler.removeCallbacks(expireOverlay);
+        mainHandler.postAtTime(expireOverlay, captured + LiveContinuity.MAX_AGE_MS);
+        overlayView.setFaded(false);
+        overlayView.setFaceMappedToPreview(points);
+        if (!scanMode) statusText.setText(verifyAnchors
+                ? "Prueba · comprueba nariz y esquinas de los ojos"
+                : overlayView.referenceStatus());
+    }
+
     private String previewAnchorRejectionReason(Map<Integer, PointF> points) {
         if (points == null) return "faltan puntos faciales";
         if (previewView == null || previewView.getWidth() <= 0 || previewView.getHeight() <= 0) {
@@ -775,29 +819,6 @@ public final class MainActivity extends ComponentActivity {
         return null;
     }
 
-    private String buildAlignmentDiagnostic(String reason, Map<Integer, PointF> points,
-                                            FrameTransform frame, float[] matrixValues) {
-        PointF nose = points.get(1);
-        PointF cheekA = points.get(234);
-        PointF cheekB = points.get(454);
-        String noseText = nose == null ? "missing"
-                : String.format(java.util.Locale.US, "%.1f,%.1f", nose.x, nose.y);
-        String cheekAText = cheekA == null ? "missing"
-                : String.format(java.util.Locale.US, "%.1f,%.1f", cheekA.x, cheekA.y);
-        String cheekBText = cheekB == null ? "missing"
-                : String.format(java.util.Locale.US, "%.1f,%.1f", cheekB.x, cheekB.y);
-        return "reason=" + reason
-                + " camera=" + (frontCameraActive ? "front" : "back")
-                + " raw=" + frame.rawImageWidth + "x" + frame.rawImageHeight
-                + " rotation=" + frame.rotationDegrees
-                + " crop=" + frame.cropRectSummary
-                + " preview=" + previewView.getWidth() + "x" + previewView.getHeight()
-                + " nose=" + noseText
-                + " cheek234=" + cheekAText
-                + " cheek454=" + cheekBText
-                + " matrix=" + java.util.Arrays.toString(matrixValues);
-    }
-
     private void beginFacialScan() {
         mainHandler.removeCallbacks(scanProgressMonitor);
         scanMode = true;
@@ -808,10 +829,8 @@ public final class MainActivity extends ComponentActivity {
         firstTurnDelta = Double.NaN;
         scanViews = new JSONObject();
         scanPoseMatrices = new JSONObject();
-        latestFaceLandmarks = new ArrayList<>();
         latestFacePoseMatrix = null;
         scanButton.setText("GUARDAR VISTA FRONTAL · MANUAL");
-        detailCaptureButton.setEnabled(false);
         statusText.setText("Registro multivista 1/3 · cámara trasera. El sistema guardará automáticamente al detectar 5 fotogramas estables. También puedes tocar el botón para intentar guardar la vista.");
         startCamera(CameraSelector.DEFAULT_BACK_CAMERA);
         mainHandler.postDelayed(scanProgressMonitor, 350L);
@@ -878,7 +897,6 @@ public final class MainActivity extends ComponentActivity {
             scanViews.put(names[scanStep], points);
             scanPoseMatrices.put(names[scanStep], poseValues);
             scanStep++;
-            latestFaceLandmarks = new ArrayList<>();
             latestFacePoseMatrix = null;
             synchronized (recentLandmarkFrames) { recentLandmarkFrames.clear(); }
 
@@ -932,22 +950,8 @@ public final class MainActivity extends ComponentActivity {
         double standardDeviation = Math.sqrt(variance / frames.size());
         if (standardDeviation > 0.035d) return null;
 
-        List<float[]> averaged = new ArrayList<>(pointCount);
-        for (int pointIndex = 0; pointIndex < pointCount; pointIndex++) {
-            double x = 0d, y = 0d, z = 0d;
-            for (List<float[]> frame : frames) {
-                float[] point = frame.get(pointIndex);
-                x += point[0];
-                y += point[1];
-                z += point[2];
-            }
-            averaged.add(new float[]{
-                    (float) (x / frames.size()),
-                    (float) (y / frames.size()),
-                    (float) (z / frames.size())
-            });
-        }
-        return averaged;
+        // Keep the observation and the pose from the very same frame.
+        return frames.get(frames.size() - 1);
     }
 
     /**
@@ -973,7 +977,6 @@ public final class MainActivity extends ComponentActivity {
             scanMode = false;
             mainHandler.removeCallbacks(scanProgressMonitor);
             scanButton.setText("REGISTRAR VISTAS DEL ROSTRO");
-            detailCaptureButton.setEnabled(false);
             startCamera(CameraSelector.DEFAULT_FRONT_CAMERA);
             return;
         }
@@ -1006,7 +1009,6 @@ public final class MainActivity extends ComponentActivity {
         scanMode = false;
         mainHandler.removeCallbacks(scanProgressMonitor);
         scanButton.setText("REGISTRAR VISTAS DEL ROSTRO");
-        detailCaptureButton.setEnabled(false);
         startCamera(CameraSelector.DEFAULT_FRONT_CAMERA);
         statusText.setText(saved
                 ? "Perfil multivista guardado con landmarks 3D estimados y matrices faciales 4×4 por vista. No es una reconstrucción 3D métrica ni una malla fusionada. No se guardaron imágenes ni vídeo."
@@ -1046,9 +1048,9 @@ public final class MainActivity extends ComponentActivity {
             // belongs here rather than only in the manual camera-switch button.
             previousCamera.getCameraControl().enableTorch(false);
         }
-        overlayView.clearFace();
+        activeCamera = null;
+        mainHandler.removeCallbacks(rebind);
         invalidatePreviewOutputTransform();
-        frameTransforms.clear();
         final long requestId = cameraRequestId.incrementAndGet();
         statusText.setText(selector == CameraSelector.DEFAULT_BACK_CAMERA
                 ? "Preparando cámara trasera…" : "Preparando cámara frontal…");
@@ -1063,24 +1065,24 @@ public final class MainActivity extends ComponentActivity {
                 }
                 cameraProvider = provider;
 
-                Preview preview = new Preview.Builder().build();
-                preview.setSurfaceProvider(previewView.getSurfaceProvider());
-                ImageAnalysis analysis = new ImageAnalysis.Builder()
-                        .setTargetResolution(new android.util.Size(640, 480))
-                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                        .build();
-                analysis.setAnalyzer(cameraExecutor,
-                        imageProxy -> analyzeFrame(imageProxy, requestId));
-                // Live mode intentionally binds no ImageCapture use case.
-                // CameraX streams frames continuously to MediaPipe through ImageAnalysis.
-                imageCapture = null;
-
                 if (previewView.getWidth() <= 0 || previewView.getHeight() <= 0) {
                     previewView.post(() -> {
                         if (requestId == cameraRequestId.get()) startCamera(selector);
                     });
                     return;
                 }
+                boundWidth = previewView.getWidth();
+                boundHeight = previewView.getHeight();
+                boundRotation = previewView.getDisplay() != null
+                        ? previewView.getDisplay().getRotation() : android.view.Surface.ROTATION_0;
+                Preview preview = new Preview.Builder().setTargetRotation(boundRotation).build();
+                preview.setSurfaceProvider(previewView.getSurfaceProvider());
+                ImageAnalysis analysis = new ImageAnalysis.Builder()
+                        .setTargetRotation(boundRotation)
+                        .setTargetResolution(new android.util.Size(640, 480))
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .build();
+                analysis.setAnalyzer(cameraExecutor, image -> analyzeFrame(image, requestId));
                 ViewPort viewPort = previewView.getViewPort();
                 if (viewPort == null) {
                     int rotation = previewView.getDisplay() != null
@@ -1099,36 +1101,35 @@ public final class MainActivity extends ComponentActivity {
 
                 provider.unbindAll();
                 // Preview displays the continuous camera stream; ImageAnalysis feeds
-                // every latest frame to FaceLandmarker LIVE_STREAM. No photo use case.
+                // the latest available frame into FaceLandmarker in video mode.
                 activeCamera = provider.bindToLifecycle(this, selector, liveVideoGroup);
 
                 final Camera boundCamera = activeCamera;
                 frontCameraActive = selector == CameraSelector.DEFAULT_FRONT_CAMERA;
+                previewView.post(refreshTarget);
                 runOnUiThread(() -> {
                     if (requestId != cameraRequestId.get()) return;
                     cameraSwitchButton.setText(frontCameraActive ? "↻  TRASERA" : "↻  FRONTAL");
                     if (selector == CameraSelector.DEFAULT_BACK_CAMERA
                             && boundCamera != null
                             && boundCamera.getCameraInfo().hasFlashUnit()) {
-                        flashButton.setText("FLASH LED TRASERO: APAGADO");
+                        flashButton.setText("LED · off");
                         flashButton.setEnabled(true);
                     } else if (selector == CameraSelector.DEFAULT_FRONT_CAMERA) {
                         flashButton.setText(screenFlashActive
-                                ? "FLASH FRONTAL: ACTIVO · TOCA PARA APAGAR"
-                                : "FLASH FRONTAL: PANTALLA");
+                                ? "Luz · on"
+                                : "Luz · off");
                         flashButton.setEnabled(true);
                     } else {
-                        flashButton.setText("FLASH NO DISPONIBLE");
+                        flashButton.setText("Sin LED");
                         flashButton.setEnabled(false);
                     }
-                    detailCaptureButton.setEnabled(false);
                     statusText.setText(selector == CameraSelector.DEFAULT_FRONT_CAMERA
                             ? "Vídeo en vivo · cámara frontal · seguimiento facial activo. No se graba ni se guardan fotogramas."
                             : "Vídeo en vivo · cámara trasera · seguimiento facial activo. No se graba ni se guardan fotogramas.");
                 });
             } catch (Exception error) {
                 if (requestId != cameraRequestId.get()) return;
-                imageCapture = null;
                 activeCamera = null;
                 String detail = error.getClass().getSimpleName() + ": " + error.getMessage();
                 runOnUiThread(() -> {
@@ -1170,7 +1171,7 @@ public final class MainActivity extends ComponentActivity {
                 endScreenFlash();
             } else {
                 beginScreenFlash();
-                flashButton.setText("LUZ FRONTAL: ÓVALO ACTIVO · TOCA PARA APAGAR");
+                flashButton.setText("Luz · on");
                 statusText.setText("Luz frontal periférica activada · óvalo central despejado para ver cejas y ojos.");
             }
             return;
@@ -1190,9 +1191,10 @@ public final class MainActivity extends ComponentActivity {
         torchOperation.addListener(() -> runOnUiThread(() -> {
             try {
                 torchOperation.get();
+                if (camera != activeCamera) return;
                 Integer currentState = camera.getCameraInfo().getTorchState().getValue();
                 boolean on = currentState != null && currentState == androidx.camera.core.TorchState.ON;
-                flashButton.setText(on ? "FLASH LED TRASERO: ENCENDIDO" : "FLASH LED TRASERO: APAGADO");
+                flashButton.setText(on ? "LED · on" : "LED · off");
                 statusText.setText(on ? "Iluminación LED trasera activada." : "Iluminación LED trasera desactivada.");
             } catch (Exception error) {
                 statusText.setText("No se pudo cambiar el flash LED: " + error.getMessage());
@@ -1222,161 +1224,86 @@ public final class MainActivity extends ComponentActivity {
             screenFlashActive = false;
         }
         if (flashButton != null && frontCameraActive) {
-            flashButton.setText("FLASH FRONTAL: PANTALLA");
+            flashButton.setText("Luz · off");
         }
     }
 
-    private void captureBrowDetail() {
-        if (scanMode || detailCaptureInProgress) return;
-        ImageCapture capture = imageCapture;
-        if (capture == null) {
-            statusText.setText("La cámara todavía se está preparando. Inténtalo de nuevo.");
-            return;
-        }
+    private static final int[] DISPLAY_POINTS = {
+            70,63,105,66,107,55,65,52,53,46,300,293,334,296,336,285,295,282,283,276,
+            133,362,98,327,33,263,1,234,454,10,152,168
+    };
 
-        detailCaptureInProgress = true;
-        detailCaptureButton.setEnabled(false);
-        statusText.setText("Preparando iluminación frontal…");
-        beginScreenFlash();
-        screenFlashView.postDelayed(() -> capture.takePicture(captureExecutor,
-                new ImageCapture.OnImageCapturedCallback() {
-                    @Override
-                    public void onCaptureSuccess(@NonNull ImageProxy image) {
-                        Bitmap source = null;
-                        Bitmap upright = null;
-                        try {
-                            source = image.toBitmap();
-                            int rotation = image.getImageInfo().getRotationDegrees();
-                            if (rotation == 0) {
-                                upright = source;
-                            } else {
-                                Matrix matrix = new Matrix();
-                                matrix.postRotate(rotation);
-                                upright = Bitmap.createBitmap(source, 0, 0,
-                                        source.getWidth(), source.getHeight(), matrix, true);
-                                if (upright != source) source.recycle();
-                            }
-                            Bitmap captured = upright;
-                            runOnUiThread(() -> {
-                                Bitmap previous = lastBrowCapture;
-                                lastBrowCapture = captured;
-                                if (previous != null && previous != captured && !previous.isRecycled()) {
-                                    previous.recycle();
-                                }
-                                screenFlashView.setVisibility(View.GONE);
-                                detailCaptureInProgress = false;
-                                detailCaptureButton.setEnabled(true);
-                                statusText.setText("Detalle capturado en memoria (" + captured.getWidth()
-                                        + " × " + captured.getHeight()
-                                        + "). No se guardó ninguna foto. El análisis de pelo real sigue pendiente.");
-                            });
-                        } catch (Exception error) {
-                            if (upright != null && upright != source && !upright.isRecycled()) upright.recycle();
-                            runOnUiThread(() -> {
-                                screenFlashView.setVisibility(View.GONE);
-                                detailCaptureInProgress = false;
-                                detailCaptureButton.setEnabled(true);
-                                statusText.setText("No se pudo procesar la captura: " + error.getMessage());
-                            });
-                        } finally {
-                            image.close();
-                        }
-                    }
-
-                    @Override
-                    public void onError(@NonNull ImageCaptureException error) {
-                        runOnUiThread(() -> {
-                            screenFlashView.setVisibility(View.GONE);
-                            detailCaptureInProgress = false;
-                            detailCaptureButton.setEnabled(true);
-                            statusText.setText("Falló la captura frontal: " + error.getMessage());
-                        });
-                    }
-                }), 120L);
-    }
-
-    private void analyzeFrame(@NonNull ImageProxy imageProxy, long frameCameraRequestId) {
+    private void analyzeFrame(@NonNull ImageProxy image, long request) {
+        PreviewTarget target = previewTarget;
         try {
-            FaceLandmarker landmarker = faceLandmarker;
-            if (landmarker == null || frameCameraRequestId != cameraRequestId.get()) return;
-
-            int rotation = imageProxy.getImageInfo().getRotationDegrees();
-            long framePreviewTransformVersion = previewTransformVersion.get();
-            OutputTransform targetTransform = previewOutputTransform;
-            if (framePreviewTransformVersion != previewTransformVersion.get()) {
-                targetTransform = null;
+            if (target == null || target.request != request || request != cameraRequestId.get()) return;
+            long captured = SystemClock.uptimeMillis();
+            int rotation = image.getImageInfo().getRotationDegrees();
+            int width = image.getWidth(), height = image.getHeight();
+            android.graphics.Rect crop = image.getCropRect();
+            float[] matrix = CameraFrameMapping.rawToPreview(image, target.output);
+            String info = (target.front ? "Frontal" : "Trasera") + " · " + width + "×" + height
+                    + " · " + rotation + "°\nRecorte " + crop.toShortString()
+                    + " · visor " + target.width + "×" + target.height;
+            if (!BrowCoordinateMapper.matchesViewport(matrix, rotation, target.front,
+                    crop.left, crop.top, crop.right, crop.bottom, target.width, target.height)) {
+                runOnUiThread(() -> {
+                    if (target != previewTarget) return;
+                    pauseFrame(target, "Revisando giro y recorte · toca para ver detalles");
+                    diagnostic = info + "\nLas esquinas del recorte no coinciden con el visor.";
+                    invalidatePreviewOutputTransform();
+                    mainHandler.postDelayed(refreshTarget, 150);
+                });
+                return;
             }
 
-            Matrix frameToPreview = null;
+            Bitmap raw = image.toBitmap();
+            Bitmap upright = raw;
             try {
-                ImageProxyTransformFactory transformFactory = new ImageProxyTransformFactory();
-                // The detector bitmap is converted from the complete ImageProxy buffer.
-                // We therefore map full-buffer coordinates (not crop-local coordinates),
-                // while CameraX applies the ImageProxy rotation in this transform.
-                transformFactory.setUsingCropRect(false);
-                transformFactory.setUsingRotationDegrees(true);
-                OutputTransform sourceTransform = transformFactory.getOutputTransform(imageProxy);
-                if (targetTransform != null) {
-                    Matrix mapping = new Matrix();
-                    new CoordinateTransform(sourceTransform, targetTransform).transform(mapping);
-                    frameToPreview = mapping;
+                if (raw.getWidth() != width || raw.getHeight() != height) {
+                    throw new IllegalStateException("Tamaño inesperado de imagen");
                 }
-            } catch (Exception ignored) {
-                // A missing transform is represented explicitly for this frame. We
-                // don't fall back to an unverified manual crop/mirror calculation.
-                frameToPreview = null;
-            }
-
-            Bitmap sourceBitmap = imageProxy.toBitmap();
-            Bitmap uprightBitmap = sourceBitmap;
-            if (rotation != 0) {
-                Matrix rotationMatrix = new Matrix();
-                rotationMatrix.postRotate(rotation);
-                uprightBitmap = Bitmap.createBitmap(sourceBitmap, 0, 0,
-                        sourceBitmap.getWidth(), sourceBitmap.getHeight(), rotationMatrix, true);
-                if (uprightBitmap != sourceBitmap) sourceBitmap.recycle();
-            }
-
-            // The detector receives this exact upright frame. The CameraX transform
-            // captured above belongs to this frame and is paired by MediaPipe timestamp.
-            MPImage mpImage = new BitmapImageBuilder(uprightBitmap).build();
-            ImageProcessingOptions imageOptions = ImageProcessingOptions.builder().build();
-
-            long now = SystemClock.uptimeMillis();
-            long timestamp = lastTimestamp.updateAndGet(previous -> Math.max(now, previous + 1));
-            frameTransforms.put(timestamp, new FrameTransform(
-                    frameToPreview,
-                    frameCameraRequestId,
-                    imageProxy.getWidth(),
-                    imageProxy.getHeight(),
-                    rotation,
-                    imageProxy.getCropRect().toShortString(),
-                    framePreviewTransformVersion));
-            trimOldFrameTransforms();
-            try {
-                landmarker.detectAsync(mpImage, imageOptions, timestamp);
-            } catch (Exception detectionError) {
-                frameTransforms.remove(timestamp);
-                mpImage.close();
-                throw detectionError;
+                if (rotation != 0) {
+                    Matrix turn = new Matrix();
+                    turn.postRotate(rotation);
+                    upright = Bitmap.createBitmap(raw, 0, 0, width, height, turn, true);
+                }
+                MPImage input = new BitmapImageBuilder(upright).build();
+                FaceLandmarkerResult result;
+                try {
+                    // One in-flight frame, on the analysis executor. CameraX drops
+                    // intermediate images. The transform cannot outlive its frame.
+                    long timestamp = Math.max(captured, lastTimestamp + 1);
+                    lastTimestamp = timestamp;
+                    result = faceLandmarker.detectForVideo(input, timestamp);
+                } finally {
+                    input.close();
+                }
+                if (target != previewTarget) return;
+                Map<Integer, PointF> points = new HashMap<>();
+                if (result.faceLandmarks().size() == 1) {
+                    List<NormalizedLandmark> face = result.faceLandmarks().get(0);
+                    float[] normalized = new float[DISPLAY_POINTS.length * 2];
+                    for (int i = 0; i < DISPLAY_POINTS.length; i++) {
+                        NormalizedLandmark landmark = face.get(DISPLAY_POINTS[i]);
+                        normalized[2*i] = landmark.x();
+                        normalized[2*i+1] = landmark.y();
+                    }
+                    float[] mapped = BrowCoordinateMapper.mapUprightNormalizedPointsToPreview(
+                            normalized, width, height, rotation, matrix);
+                    for (int i = 0; i < DISPLAY_POINTS.length; i++) {
+                        points.put(DISPLAY_POINTS[i], new PointF(mapped[2*i], mapped[2*i+1]));
+                    }
+                }
+                runOnUiThread(() -> presentFrame(target, captured, info, result, points));
+            } finally {
+                if (!upright.isRecycled()) upright.recycle();
+                if (!raw.isRecycled()) raw.recycle();
             }
         } catch (Exception error) {
-            runOnUiThread(() -> statusText.setText("Analizando cámara: " + error.getMessage()));
+            runOnUiThread(() -> pauseFrame(target, "Error de cámara · " + error.getMessage()));
         } finally {
-            imageProxy.close();
-        }
-    }
-
-    private void trimOldFrameTransforms() {
-        while (frameTransforms.size() > MAX_PENDING_FRAME_TRANSFORMS) {
-            Long oldestTimestamp = null;
-            for (Long timestamp : frameTransforms.keySet()) {
-                if (oldestTimestamp == null || timestamp < oldestTimestamp) {
-                    oldestTimestamp = timestamp;
-                }
-            }
-            if (oldestTimestamp == null) return;
-            frameTransforms.remove(oldestTimestamp);
+            image.close();
         }
     }
 
@@ -1397,12 +1324,11 @@ public final class MainActivity extends ComponentActivity {
         if (screenFlashActive) endScreenFlash();
         if (cameraProvider != null) cameraProvider.unbindAll();
         mainHandler.removeCallbacks(scanProgressMonitor);
-        frameTransforms.clear();
-        if (faceLandmarker != null) faceLandmarker.close();
-        Bitmap capture = lastBrowCapture;
-        if (capture != null && !capture.isRecycled()) capture.recycle();
+        cameraRequestId.incrementAndGet();
+        invalidatePreviewOutputTransform();
+        mainHandler.removeCallbacksAndMessages(null);
+        if (faceLandmarker != null) cameraExecutor.execute(faceLandmarker::close);
         cameraExecutor.shutdown();
-        captureExecutor.shutdown();
         super.onDestroy();
     }
 

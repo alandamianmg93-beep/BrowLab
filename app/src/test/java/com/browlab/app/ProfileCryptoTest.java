@@ -43,13 +43,15 @@ public class ProfileCryptoTest {
             // Authentication tag rejects the wrong key.
         }
 
-        char last = envelope.charAt(envelope.length() - 1);
-        String tampered = envelope.substring(0, envelope.length() - 1)
-                + (last == 'A' ? 'B' : 'A');
+        int start = envelope.lastIndexOf(':') + 1;
+        byte[] payload = java.util.Base64.getUrlDecoder().decode(envelope.substring(start));
+        payload[0] ^= 1;
+        String tampered = envelope.substring(0, start)
+                + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(payload);
         try {
             ProfileCrypto.decrypt(tampered, rightKey);
             fail("A modified ciphertext must fail authentication.");
-        } catch (GeneralSecurityException | IllegalArgumentException expected) {
+        } catch (GeneralSecurityException expected) {
             // Expected.
         }
     }

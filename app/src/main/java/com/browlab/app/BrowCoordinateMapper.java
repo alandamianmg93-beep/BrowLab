@@ -5,8 +5,9 @@ package com.browlab.app;
  * into the original ImageProxy buffer, then into PreviewView coordinates.
  *
  * The image is manually rotated before MediaPipe sees it. CameraX's
- * ImageProxyTransformFactory is configured to apply that same rotation to
- * original-buffer coordinates, so the inverse rotation here is essential.
+ * ImageProxyTransformFactory must use the full, unrotated buffer.
+ * CoordinateTransform inverts the source transform. Enabling rotation there
+ * would apply the inverse twice and turn a horizontal brow vertical.
  *
  * This class contains only Java math and can be tested without Android.
  */
@@ -77,6 +78,31 @@ public final class BrowCoordinateMapper {
         return applyMatrix(originalBufferPoints, matrixValues);
     }
 
+    /**
+     * Cross-check the four corners of the actual CameraX viewport, independently
+     * of face position. They should cover the common FILL_CENTER PreviewView
+     * once, including its front mirror. Never repair a failed check by guessing.
+     */
+    static boolean matchesViewport(float[] matrix, int rotation, boolean front,
+            int left, int top, int right, int bottom, int width, int height) {
+        if (width <= 0 || height <= 0 || right <= left || bottom <= top
+                || rotation < 0 || rotation >= 360 || rotation % 90 != 0) return false;
+        validateMatrix(matrix);
+        float[] corners = applyMatrix(new float[]{
+                left, top, right, top, right, bottom, left, bottom}, matrix);
+        // CameraX rounds the shared viewport independently for the two streams.
+        float tolerance = Math.max(3f, Math.max(width, height) * 0.015f);
+        for (int i = 0; i < 4; i++) {
+            int target = (i + rotation / 90) % 4;
+            boolean onRight = target == 1 || target == 2;
+            int x = onRight != front ? width : 0;
+            int y = target >= 2 ? height : 0;
+            if (Math.abs(corners[i * 2] - x) > tolerance
+                    || Math.abs(corners[i * 2 + 1] - y) > tolerance) return false;
+        }
+        return true;
+    }
+
     private static float[] applyMatrix(float[] points, float[] matrixValues) {
         float[] mapped = new float[points.length];
         for (int i = 0; i < points.length; i += 2) {
@@ -91,6 +117,9 @@ public final class BrowCoordinateMapper {
                     + matrixValues[1] * y + matrixValues[2]) / denominator);
             mapped[i + 1] = (float) ((matrixValues[3] * x
                     + matrixValues[4] * y + matrixValues[5]) / denominator);
+            if (!Float.isFinite(mapped[i]) || !Float.isFinite(mapped[i + 1])) {
+                throw new IllegalArgumentException("Invalid preview coordinates.");
+            }
         }
         return mapped;
     }

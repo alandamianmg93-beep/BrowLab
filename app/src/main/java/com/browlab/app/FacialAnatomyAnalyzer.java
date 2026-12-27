@@ -54,6 +54,28 @@ public final class FacialAnatomyAnalyzer {
         public boolean isValid() { return valid; }
     }
 
+    /** Account for non-square frames and remove image-plane roll using the outer eyes. */
+    public static Result analyze(float[][] normalized, int width, int height) {
+        if (width <= 0 || height <= 0 || normalized == null || normalized.length < MIN_LANDMARKS
+                || !validPoint(normalized, EYE_OUTER_LEFT) || !validPoint(normalized, EYE_OUTER_RIGHT)) {
+            return invalid(Collections.emptyMap());
+        }
+        float[] a = normalized[EYE_OUTER_LEFT], b = normalized[EYE_OUTER_RIGHT];
+        double dx = (b[0] - a[0]) * width, dy = (b[1] - a[1]) * height;
+        double eyeSpan = Math.hypot(dx, dy);
+        if (eyeSpan < 1) return invalid(Collections.emptyMap());
+        // A single isotropic normalization keeps projected x and y comparable.
+        double scale = 1.0 / (eyeSpan * 2 * Math.hypot(width, height));
+        float[][] leveled = new float[normalized.length][];
+        for (int i=0; i<normalized.length; i++) {
+            if (!validPoint(normalized, i)) continue;
+            double x = (normalized[i][0] - .5) * width;
+            double y = (normalized[i][1] - .5) * height;
+            leveled[i] = new float[]{(float)(.5+(dx*x+dy*y)*scale), (float)(.5+(dx*y-dy*x)*scale)};
+        }
+        return analyze(leveled);
+    }
+
     /**
      * @param points normalized [x,y,z] Face Landmarker coordinates in image space.
      * @return relative ratios only; invalid geometry produces valid=false.

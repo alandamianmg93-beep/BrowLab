@@ -47,6 +47,7 @@ public final class DiagnosticsActivity extends ComponentActivity {
         root.setPadding(dp(20), dp(24), dp(20), dp(28));
         root.setBackgroundColor(0xFF050910);
         scroll.addView(root);
+        EdgeInsets.apply(scroll);
         setContentView(scroll);
 
         TextView title = text("BROWLAB · AUTOPRUEBA", 22, 0xFFFFFFFF, true);

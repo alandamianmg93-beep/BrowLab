@@ -2,305 +2,272 @@ package com.browlab.app;
 
 import android.content.Context;
 import android.graphics.Canvas;
+import android.graphics.DashPathEffect;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PointF;
-import android.graphics.DashPathEffect;
-import android.util.AttributeSet;
 import android.view.MotionEvent;
 import android.view.View;
-
+import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.Map;
 
-/**
- * Live preliminary facial-reference overlay.
- *
- * Face Landmarker brow-area points are not individual hair or brow-region
- * segmentation. The overlay therefore labels and draws them only as approximate
- * facial landmarks. Anatomical rays are shown only when a nearby, geometrically
- * plausible point can be found; no replacement brow shape is fabricated here.
- */
-public final class BrowOverlayView extends View {
-    private static final int[] BROW_A = {70, 63, 105, 66, 107, 55, 65, 52, 53, 46};
-    private static final int[] BROW_B = {300, 293, 334, 296, 336, 285, 295, 282, 283, 276};
-    private static final int[][] PAIRS = {
-        {70,300},{63,293},{105,334},{66,296},{107,336},
-        {55,285},{65,295},{52,282},{53,283},{46,276}
-    };
-
-    private final Paint linePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint pointPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint pointBorder = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint anchorPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint visagismPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    // Keep detector observations separate from user-edited design positions.
-    private Map<Integer, PointF> observedLandmarks = new HashMap<>();
-    private Map<Integer, PointF> landmarks = new HashMap<>();
-    private final Map<Integer, PointF> adjustmentOffsets = new HashMap<>();
-    private boolean showContours = true, showPoints = true, mirrored = true;
-    private boolean pairedAdjustmentEnabled = false;
-    private float strokeWidthDp = 2.4f;
-    private int lineColor = 0xFF55E8F2, pointColor = 0xFFFFFFFF;
-    private int activePoint = -1;
+/** Shared photo and video renderer. Only the live view enables manual adjustments. */
+public class BrowOverlayView extends View {
+    private final Paint line = stroke(1.5f), halo = stroke(3f), ray = stroke(.9f);
+    private final Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint rim = stroke(1f);
+    private final Path path = new Path();
+    private final PointF[][] sides = {new PointF[10], new PointF[10]};
+    private final BrowReference.Shape[] shapes = new BrowReference.Shape[2];
+    private final BrowReference[] axes = new BrowReference[2];
+    private Map<Integer, PointF> observed = java.util.Collections.emptyMap();
+    // Only local per-eye deltas are stored. Never hold screen-space edits across frames.
+    private final Map<Integer, PointF> edits = new HashMap<>();
+    private final ArrayDeque<Map<Integer, PointF>> history = new ArrayDeque<>();
+    private boolean contours = true, points = true, check, faded, editing, suspended;
+    private int active = -1, activeSide;
     private float downX, downY;
-    private OnPointAdjustedListener adjustmentListener;
+    private Map<Integer, PointF> beforeDrag;
 
-    public interface OnPointAdjustedListener { void onPointAdjusted(int index, float x, float y); }
-
-    public BrowOverlayView(Context context) { super(context); init(); }
-    public BrowOverlayView(Context context, AttributeSet attrs) { super(context, attrs); init(); }
-
-    private void init() {
-        setWillNotDraw(false);
-        linePaint.setStyle(Paint.Style.STROKE);
-        linePaint.setStrokeCap(Paint.Cap.ROUND);
-        linePaint.setStrokeJoin(Paint.Join.ROUND);
-        glowPaint.setStyle(Paint.Style.STROKE);
-        glowPaint.setStrokeCap(Paint.Cap.ROUND);
-        glowPaint.setStrokeJoin(Paint.Join.ROUND);
-        pointPaint.setStyle(Paint.Style.FILL);
-        pointBorder.setStyle(Paint.Style.STROKE);
-        pointBorder.setStrokeWidth(dp(1.2f));
-        pointBorder.setColor(0xFF08121B);
-        anchorPaint.setStyle(Paint.Style.STROKE);
-        anchorPaint.setStrokeWidth(dp(1.5f));
-        anchorPaint.setColor(pointColor);
-        visagismPaint.setStyle(Paint.Style.STROKE);
-        visagismPaint.setStrokeWidth(dp(1.15f));
-        visagismPaint.setColor(0xCCFFD166);
-        visagismPaint.setPathEffect(new DashPathEffect(new float[]{dp(5), dp(4)}, 0));
-        updatePaints();
+    public BrowOverlayView(Context context) {
+        super(context);
+        ray.setPathEffect(new DashPathEffect(new float[]{dp(4), dp(3)}, 0));
+        setPalette(0xFF55E8F2, 0xFFFFFFFF);
     }
 
-    public void setFace(Map<Integer, PointF> points, int width, int height, int rotation, boolean isMirrored) {
-        setFaceMappedToPreview(points);
-        mirrored = isMirrored;
+    private Paint stroke(float width) {
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        paint.setStrokeJoin(Paint.Join.ROUND);
+        paint.setStrokeWidth(dp(width));
+        return paint;
     }
 
-    public void setFaceMappedToPreview(Map<Integer, PointF> points) {
-        observedLandmarks = copyPoints(points);
-        rebuildEditableLandmarks();
+    public void setFaceMappedToPreview(Map<Integer, PointF> face) {
+        observed = face;
+        for (int side = 0; side < 2; side++) {
+            PointF inner = face.get(BrowReference.INNER[side]);
+            PointF outer = face.get(BrowReference.OUTER[side]);
+            axes[side] = inner == null || outer == null ? null
+                    : new BrowReference(inner.x, inner.y, outer.x, outer.y);
+            rebuild(side);
+        }
         invalidate();
     }
 
-    /** Paired editing is opt-in; natural asymmetry is preserved by default. */
-    public void setPairedAdjustmentEnabled(boolean enabled) {
-        pairedAdjustmentEnabled = enabled;
-    }
-
-    private void rebuildEditableLandmarks() {
-        landmarks = copyPoints(observedLandmarks);
-        for (Map.Entry<Integer, PointF> entry : adjustmentOffsets.entrySet()) {
-            PointF base = landmarks.get(entry.getKey());
-            if (base != null) {
-                landmarks.put(entry.getKey(), new PointF(
-                        base.x + entry.getValue().x, base.y + entry.getValue().y));
+    private void rebuild(int side) {
+        shapes[side] = null;
+        BrowReference basis = axes[side];
+        if (basis == null || !basis.usable()) return;
+        float[] xs = new float[10], ys = new float[10];
+        int[] chain = BrowReference.CHAINS[side];
+        for (int i = 0; i < chain.length; i++) {
+            PointF raw = observed.get(chain[i]);
+            if (raw == null) return;
+            xs[i] = raw.x;
+            ys[i] = raw.y;
+        }
+        // Check the unedited observation first. Dragging cannot rescue an invalid detection.
+        BrowReference.Shape shape = basis.inspect(xs, ys);
+        if (shape == null) return;
+        boolean changed = false;
+        for (int i = 0; i < chain.length; i++) {
+            PointF offset = suspended ? null : edits.get(chain[i]);
+            if (offset != null) {
+                xs[i] += basis.projectX(offset.x, offset.y);
+                ys[i] += basis.projectY(offset.x, offset.y);
+                changed = true;
             }
+            if (xs[i] < 0 || ys[i] < 0 || xs[i] >= getWidth() || ys[i] >= getHeight()) return;
+            sides[side][i] = new PointF(xs[i], ys[i]);
         }
+        shapes[side] = changed ? basis.inspect(xs, ys) : shape;
     }
 
-    private Map<Integer, PointF> copyPoints(Map<Integer, PointF> source) {
-        Map<Integer, PointF> copy = new HashMap<>();
-        for (Map.Entry<Integer, PointF> entry : source.entrySet()) {
-            PointF point = entry.getValue();
-            if (point != null) copy.put(entry.getKey(), new PointF(point.x, point.y));
-        }
-        return copy;
+    String referenceStatus() {
+        if (suspended) return "Ajustes en pausa · revisa en Controles";
+        if (!contours && !points) return "Guías y puntos ocultos";
+        if (shapes[0] == null && shapes[1] == null) return "Cejas inciertas · vuelve al frente";
+        if (shapes[0] == null || shapes[1] == null) return "Solo una ceja evaluable · referencia";
+        if (!edits.isEmpty()) return "Ajuste manual · sin validar para depilar";
+        return editing ? "Edición activa · arrastra un punto" : "Referencia facial · sin indicación de depilación";
     }
 
     public void clearFace() {
-        observedLandmarks.clear();
-        landmarks.clear();
-        invalidate();
-    }
-    public void setShowContours(boolean show) { showContours = show; invalidate(); }
-    public void setShowPoints(boolean show) { showPoints = show; invalidate(); }
-    public void setStrokeWidthDp(float width) { strokeWidthDp = Math.max(1f, Math.min(6f, width)); updatePaints(); invalidate(); }
-
-    public void setPalette(int line, int points) {
-        lineColor = line; pointColor = points; updatePaints(); invalidate();
-    }
-
-    public void resetAdjustments() {
-        adjustmentOffsets.clear();
-        rebuildEditableLandmarks();
+        finishDrag(false);
+        if (!edits.isEmpty() || !history.isEmpty()) suspended = true;
+        observed = java.util.Collections.emptyMap();
+        shapes[0] = shapes[1] = null;
         invalidate();
     }
 
-    private void updatePaints() {
-        linePaint.setColor(lineColor);
-        linePaint.setStrokeWidth(dp(strokeWidthDp));
-        glowPaint.setColor((lineColor & 0x00FFFFFF) | 0x55000000);
-        glowPaint.setStrokeWidth(dp(strokeWidthDp * 3.1f));
-        pointPaint.setColor(pointColor);
-        anchorPaint.setColor(pointColor);
-        visagismPaint.setColor((lineColor & 0x00FFFFFF) | 0xCC000000);
+    void setFaded(boolean value) {
+        if (value) finishDrag(false);
+        faded = value;
+        setAlpha(value ? .25f : 1f);
+    }
+    void showAlignmentCheck(boolean value) {
+        finishDrag(false);
+        check = value;
+        invalidate();
+    }
+    void setEditing(boolean value) { finishDrag(false); editing = value; }
+    boolean hasSuspendedEdits() { return suspended; }
+    void resumeEdits() {
+        suspended = false;
+        setFaceMappedToPreview(observed);
+    }
+    void setShowContours(boolean value) { contours = value; invalidate(); }
+    void setShowPoints(boolean value) { finishDrag(false); points = value; invalidate(); }
+    void setStrokeWidthDp(float value) {
+        line.setStrokeWidth(dp(value));
+        halo.setStrokeWidth(dp(value + 1.5f));
+        invalidate();
+    }
+    void setPalette(int color, int pointColor) {
+        line.setColor(color);
+        dot.setColor(pointColor);
+        halo.setColor(color == 0xFF000000 ? 0x88FFFFFF : 0x77000C14);
+        rim.setColor(pointColor == 0xFF000000 ? 0xEEFFFFFF : 0xEE041623);
+        ray.setColor((color & 0xFFFFFF) | 0xCD000000);
+        invalidate();
+    }
+
+    void resetAdjustments() {
+        finishDrag(false);
+        edits.clear();
+        history.clear();
+        suspended = false;
+        setFaceMappedToPreview(observed);
+    }
+    void undo() {
+        finishDrag(false);
+        if (history.isEmpty() || suspended) return;
+        edits.clear();
+        edits.putAll(history.removeLast());
+        setFaceMappedToPreview(observed);
     }
 
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
-        if (landmarks.isEmpty()) return;
-        drawBrow(canvas, BROW_A, 98, 133, 33);
-        drawBrow(canvas, BROW_B, 327, 362, 263);
-        if (showContours) drawMidline(canvas);
-    }
-
-    private void drawBrow(Canvas canvas, int[] indices, int alaIndex, int innerEyeIndex, int outerEyeIndex) {
-        PointF[] points = new PointF[indices.length];
-        float[] xs = new float[indices.length];
-        float[] ys = new float[indices.length];
-        for (int i = 0; i < indices.length; i++) {
-            PointF point = landmarks.get(indices[i]);
-            if (point == null || !Float.isFinite(point.x) || !Float.isFinite(point.y)) return;
-            points[i] = point;
-            xs[i] = point.x;
-            ys[i] = point.y;
+        if (observed.isEmpty()) return;
+        if (check) {
+            for (int index : new int[]{1,33,133,362,263}) {
+                PointF p = observed.get(index);
+                if (p == null) continue;
+                canvas.drawCircle(p.x, p.y, dp(6), halo);
+                canvas.drawCircle(p.x, p.y, dp(6), line);
+                canvas.drawCircle(p.x, p.y, dp(1.3f), dot);
+            }
+            return;
         }
-
-        PointF inner = landmarks.get(innerEyeIndex);
-        PointF outer = landmarks.get(outerEyeIndex);
-        if (inner == null || outer == null) return;
-        float eyeCenterY = (inner.y + outer.y) * 0.5f;
-
-        // Suppress a brow curve when its points are displaced from their own eye.
-        // This prevents a broken transform from drawing a convincing-looking curve
-        // on a cheek, forehead edge, or unrelated part of the preview.
-        if (!BrowGeometry.isBrowWithinEyeEnvelope(
-                xs, ys, inner.x, outer.x, eyeCenterY,
-                0.55f, 1.65f, 0.35f)) return;
-
-        Path contour = smooth(points);
-        if (showContours) {
-            canvas.drawPath(contour, glowPaint);
-            canvas.drawPath(contour, linePaint);
-            drawVisagismLines(canvas, points, xs, ys, alaIndex, innerEyeIndex, outerEyeIndex);
-        }
-        if (showPoints) {
-            for (int i = 0; i < points.length; i++) {
-                PointF point = points[i];
-                float radius = dp((i == 0 || i == 4 || i == 9) ? 4.4f : 2.8f);
-                canvas.drawCircle(point.x, point.y, radius + dp(1.2f), pointBorder);
-                canvas.drawCircle(point.x, point.y, radius, pointPaint);
+        for (int side = 0; side < 2; side++) {
+            BrowReference.Shape shape = shapes[side];
+            if (shape == null) continue;
+            PointF[] chain = sides[side];
+            if (contours) {
+                PointF ala = observed.get(BrowReference.ALA[side]);
+                if (ala != null && !faded) {
+                    guide(canvas, ala, chain[BrowReference.HEAD]);
+                    if (shape.arch >= 0) guide(canvas, ala, chain[shape.arch]);
+                    guide(canvas, ala, chain[BrowReference.TAIL]);
+                }
+                path.rewind();
+                path.moveTo(chain[0].x, chain[0].y);
+                for (int i=1; i<10; i++) path.lineTo(chain[i].x, chain[i].y);
+                path.close();
+                canvas.drawPath(path, halo);
+                canvas.drawPath(path, line);
+            }
+            if (points && !faded) {
+                for (int i=0; i<10; i++) {
+                    PointF p = chain[i];
+                    float radius = dp(shape.anchor(i) ? 2.8f : 1.5f);
+                    canvas.drawCircle(p.x,p.y,radius,dot);
+                    canvas.drawCircle(p.x,p.y,radius,rim);
+                }
             }
         }
+        if (contours && !faded && shapes[0] != null && shapes[1] != null) {
+            PointF nose = observed.get(1), bridge = observed.get(168);
+            if (nose != null && bridge != null) guide(canvas, nose, bridge);
+        }
     }
 
-    private void drawVisagismLines(Canvas canvas, PointF[] brow, float[] xs, float[] ys,
-                                    int alaIndex, int innerEyeIndex, int outerEyeIndex) {
-        PointF ala = landmarks.get(alaIndex);
-        PointF inner = landmarks.get(innerEyeIndex);
-        PointF outer = landmarks.get(outerEyeIndex);
-        if (ala == null || inner == null || outer == null || brow.length < 5) return;
-
-        // The ray extends through each eye corner. Only a nearby brow landmark
-        // on the forward ray is accepted; distant points are not silently chosen.
-        int startIndex = BrowGeometry.nearestIndexOnExtendedGuide(
-                xs, ys, ala.x, ala.y, inner.x, inner.y, 2.6f, dp(28f));
-        int tailIndex = BrowGeometry.nearestIndexOnExtendedGuide(
-                xs, ys, ala.x, ala.y, outer.x, outer.y, 2.6f, dp(28f));
-        int archIndex = BrowGeometry.highestInteriorIndex(ys, 1, ys.length - 1);
-
-        if (startIndex >= 0) {
-            PointF start = brow[startIndex];
-            canvas.drawLine(ala.x, ala.y, start.x, start.y, visagismPaint);
-            if (showPoints) canvas.drawCircle(start.x, start.y, dp(4.5f), anchorPaint);
-        }
-        if (tailIndex >= 0) {
-            PointF tail = brow[tailIndex];
-            canvas.drawLine(ala.x, ala.y, tail.x, tail.y, visagismPaint);
-            if (showPoints) canvas.drawCircle(tail.x, tail.y, dp(4.5f), anchorPaint);
-        }
-        if (showPoints && archIndex >= 0) {
-            PointF arch = brow[archIndex];
-            canvas.drawCircle(arch.x, arch.y, dp(4.5f), anchorPaint);
-        }
-        // Intentionally no synthetic "recommended brow" curve is drawn from
-        // these landmarks. A real proposal requires a validated brow segmentation.
+    private void guide(Canvas canvas, PointF a, PointF b) {
+        canvas.drawLine(a.x,a.y,b.x,b.y,ray);
     }
 
-    private void drawMidline(Canvas canvas) {
-        PointF nose = landmarks.get(1);
-        PointF left = landmarks.get(133), right = landmarks.get(362);
-        if (nose == null || left == null || right == null) return;
-        // The nose center is the facial midline reference, not the inner-eye midpoint.
-        canvas.drawLine(nose.x, Math.min(nose.y, left.y) - dp(18),
-                nose.x, Math.max(left.y, right.y) + dp(16), visagismPaint);
-    }
-
-    private Path smooth(PointF[] p) {
-        Path path=new Path();
-        path.moveTo(p[0].x,p[0].y);
-        for(int i=1;i<p.length;i++){
-            PointF a=p[i-1],b=p[i];
-            path.quadTo(a.x,a.y,(a.x+b.x)*0.5f,(a.y+b.y)*0.5f);
+    private void finishDrag(boolean keep) {
+        if (active == -1) return;
+        if (keep && !edits.equals(beforeDrag)) {
+            if (history.size() >= 32) history.removeFirst();
+            history.addLast(beforeDrag);
+        } else if (!keep) {
+            edits.clear();
+            edits.putAll(beforeDrag);
+            rebuild(activeSide);
         }
-        path.lineTo(p[p.length-1].x,p[p.length-1].y);
-        return path;
+        active = -1;
+        beforeDrag = null;
+        invalidate();
     }
 
     @Override public boolean onTouchEvent(MotionEvent event) {
-        if (!showPoints || landmarks.isEmpty()) return false;
-        switch(event.getActionMasked()) {
+        if (!editing || check || faded || suspended || !points || observed.isEmpty()) return false;
+        float x = event.getX(), y = event.getY();
+        switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
-                activePoint=findNearest(event.getX(),event.getY(),dp(28f));
-                downX=event.getX(); downY=event.getY();
-                return activePoint!=-1;
-            case MotionEvent.ACTION_MOVE:
-                if(activePoint!=-1) {
-                    PointF old=landmarks.get(activePoint);
-                    if(old!=null) {
-                        float dx=event.getX()-downX, dy=event.getY()-downY;
-                        PointF moved=new PointF(old.x+dx,old.y+dy);
-                        landmarks.put(activePoint,moved);
-                        PointF previousOffset=adjustmentOffsets.get(activePoint);
-                        if(previousOffset==null) previousOffset=new PointF(0f,0f);
-                        adjustmentOffsets.put(activePoint,new PointF(previousOffset.x+dx,previousOffset.y+dy));
-                        if (pairedAdjustmentEnabled) {
-                            int paired = pairedIndex(activePoint);
-                            if (paired != -1) {
-                                PointF pairedBase = landmarks.get(paired);
-                                if (pairedBase != null) {
-                                    landmarks.put(paired,
-                                            new PointF(pairedBase.x - dx, pairedBase.y + dy));
-                                }
-                                PointF pairedOffset = adjustmentOffsets.get(paired);
-                                if (pairedOffset == null) pairedOffset = new PointF(0f, 0f);
-                                adjustmentOffsets.put(paired,
-                                        new PointF(pairedOffset.x - dx, pairedOffset.y + dy));
-                            }
+                float nearest = dp(22f);
+                for (int side=0; side<2; side++) {
+                    if (shapes[side] == null) continue;
+                    for (int i=0; i<10; i++) {
+                        PointF p = sides[side][i];
+                        float distance = (float) Math.hypot(p.x-x,p.y-y);
+                        if (distance < nearest) {
+                            activeSide = side;
+                            active = BrowReference.CHAINS[side][i];
+                            nearest = distance;
                         }
-                        downX=event.getX(); downY=event.getY();
-                        if(adjustmentListener!=null) adjustmentListener.onPointAdjusted(activePoint,moved.x,moved.y);
+                    }
+                }
+                if (active < 0) return false;
+                beforeDrag = new HashMap<>(edits);
+                downX = x;
+                downY = y;
+                return true;
+            case MotionEvent.ACTION_MOVE:
+                if (active < 0) return false;
+                if (shapes[activeSide] == null) { finishDrag(false); return true; }
+                BrowReference axis = axes[activeSide];
+                PointF old = edits.get(active);
+                float u = axis.u(x-downX,y-downY) + (old == null ? 0 : old.x);
+                float v = axis.v(x-downX,y-downY) + (old == null ? 0 : old.y);
+                if (Math.hypot(u,v) <= .35) {
+                    edits.put(active, new PointF(u,v));
+                    rebuild(activeSide);
+                    if (shapes[activeSide] == null) {
+                        if (old == null) edits.remove(active); else edits.put(active,old);
+                        rebuild(activeSide);
+                    } else {
+                        downX = x;
+                        downY = y;
                         invalidate();
                     }
                 }
                 return true;
             case MotionEvent.ACTION_UP:
-            case MotionEvent.ACTION_CANCEL:
-                boolean handled=activePoint!=-1; activePoint=-1;
+                finishDrag(true);
                 performClick();
-                return handled;
-            default: return activePoint!=-1;
+                return true;
+            default:
+                finishDrag(false);
+                return true;
         }
     }
 
-    @Override public boolean performClick(){ super.performClick(); return true; }
-
-    private int findNearest(float x,float y,float maxDistance) {
-        int best=-1; float bestD=maxDistance;
-        for(int index: BROW_A) {
-            float d=distance(landmarks.get(index),x,y);
-            if(d<bestD){bestD=d;best=index;}
-        }
-        for(int index: BROW_B) {
-            float d=distance(landmarks.get(index),x,y);
-            if(d<bestD){bestD=d;best=index;}
-        }
-        return best;
-    }
-    private float distance(PointF p,float x,float y){return p==null?Float.MAX_VALUE:(float)Math.hypot(p.x-x,p.y-y);}
-    private int pairedIndex(int index){for(int[] pair:PAIRS){if(pair[0]==index)return pair[1];if(pair[1]==index)return pair[0];}return -1;}
-    private float dp(float v){return v*getResources().getDisplayMetrics().density;}
+    @Override public boolean performClick() { super.performClick(); return true; }
+    protected final float dp(float value) { return value * getResources().getDisplayMetrics().density; }
 }

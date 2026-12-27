@@ -24,8 +24,8 @@ android {
         applicationId = "com.browlab.app"
         minSdk = 28
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.3.1"
+        versionCode = 5
+        versionName = "0.4.0"
 
         // The first supported build targets modern arm64 Android phones.
         ndk {
@@ -108,6 +108,7 @@ tasks.named("preBuild").configure {
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.14.1")
 
     val cameraX = "1.6.2"
     implementation("androidx.activity:activity:1.10.1")

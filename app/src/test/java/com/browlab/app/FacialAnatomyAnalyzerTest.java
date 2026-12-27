@@ -60,4 +60,15 @@ public class FacialAnatomyAnalyzerTest {
         assertTrue(result.getFacialBilateralDeviationIndex() > 0f);
         assertEquals(0f, result.getBrowAnchorDeviationIndex(), 1e-5f);
     }
+
+    @Test public void portraitAndLandscapeUseEqualUnitsOnBothAxes() {
+        float[][] a = symmetricFace(), b = symmetricFace();
+        for (float[] point : b) point[1] = .5f + (point[1] - .5f) * .5f;
+        FacialAnatomyAnalyzer.Result square = FacialAnatomyAnalyzer.analyze(a,1000,1000);
+        FacialAnatomyAnalyzer.Result tall = FacialAnatomyAnalyzer.analyze(b,1000,2000);
+        assertTrue(tall.isValid());
+        for (String key : square.getRatios().keySet()) {
+            assertEquals(square.getRatios().get(key), tall.getRatios().get(key), .0001f);
+        }
+    }
 }

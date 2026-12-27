@@ -2,7 +2,6 @@ package com.browlab.app;
 
 import android.graphics.Bitmap;
 import android.content.Intent;
-import android.graphics.ImageDecoder;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.Gravity;
@@ -113,6 +112,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         root.setPadding(dp(20), dp(24), dp(20), dp(28));
         root.setBackgroundColor(0xFF050910);
         scroll.addView(root);
+        EdgeInsets.apply(scroll);
         setContentView(scroll);
 
         TextView title = makeText("BROWLAB", 25, 0xFFFFFFFF, true);
@@ -141,7 +141,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                     FaceLandmarker.FaceLandmarkerOptions.builder()
                             .setBaseOptions(base)
                             .setRunningMode(RunningMode.IMAGE)
-                            .setNumFaces(1)
+                            .setNumFaces(2)
                             .setMinFaceDetectionConfidence(0.55f)
                             .setMinFacePresenceConfidence(0.55f)
                             .setMinTrackingConfidence(0.55f)
@@ -156,15 +156,21 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
             String[] uris = {frontUri, leftUri, rightUri};
 
             for (int i = 0; i < uris.length; i++) {
-                final int index = i;
+                if (destroyed || Thread.currentThread().isInterrupted()) return;
                 publishProgress("Analizando " + labels[i] + " (" + (i + 1) + "/3)…");
                 Bitmap bitmap = decodeAndScale(Uri.parse(uris[i]));
                 if (bitmap == null) throw new IllegalStateException(
                         "No se pudo abrir la fotografía de " + labels[i] + ".");
-                ownedPreviewBitmaps.add(bitmap);
+                synchronized (ownedPreviewBitmaps) {
+                    if (destroyed) { bitmap.recycle(); return; }
+                    ownedPreviewBitmaps.add(bitmap);
+                }
                 ImageQualityAssessor.Metrics imageQuality = assessImageQuality(bitmap);
                 try {
-                    MPImage mpImage = new BitmapImageBuilder(bitmap).build();
+                    // MPImage.close() owns its backing bitmap. Keep the original
+                    // for inspection and give the detector an independent copy.
+                    Bitmap detector = bitmap.copy(Bitmap.Config.ARGB_8888, false);
+                    MPImage mpImage = new BitmapImageBuilder(detector).build();
                     FaceLandmarkerResult result;
                     try {
                         result = landmarker.detect(mpImage);
@@ -176,6 +182,8 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                         throw new IllegalStateException("No se detectó un rostro en " + labels[i]
                                 + ". Reemplaza solo esa fotografía por una más clara y con el rostro visible.");
                     }
+                    if (faces.size() != 1) throw new IllegalStateException(
+                            "Hay varios rostros en " + labels[i] + ". Selecciona una imagen individual.");
                     List<NormalizedLandmark> face = faces.get(0);
                     if (face.size() < 455) {
                         throw new IllegalStateException("La detección de " + labels[i]
@@ -207,7 +215,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
 
                     float eyeDistance = distance(face.get(133), face.get(362));
                     FacialAnatomyAnalyzer.Result anatomy = "front".equals(keys[i])
-                            ? FacialAnatomyAnalyzer.analyze(coordinateArray) : null;
+                            ? FacialAnatomyAnalyzer.analyze(coordinateArray, bitmap.getWidth(), bitmap.getHeight()) : null;
                     float noseOffset = ViewOrientationAssessor.noseOffset(coordinateArray);
                     EyebrowRegionAssessor.Region browARegion = null;
                     EyebrowRegionAssessor.Region browBRegion = null;
@@ -231,6 +239,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
             }
 
             JSONObject profile = buildProfile(results);
+            if (destroyed || Thread.currentThread().isInterrupted()) return;
             boolean saved = FacialProfileStore.save(this, profile);
             runOnUiThread(() -> showResults(results, saved));
         } catch (Exception error) {
@@ -241,17 +250,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
     }
 
     private Bitmap decodeAndScale(Uri uri) throws Exception {
-        ImageDecoder.Source source = ImageDecoder.createSource(getContentResolver(), uri);
-        Bitmap decoded = ImageDecoder.decodeBitmap(source,
-                (decoder, info, src) -> decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE));
-        int max = Math.max(decoded.getWidth(), decoded.getHeight());
-        if (max <= 1280) return decoded;
-        float scale = 1280f / max;
-        Bitmap scaled = Bitmap.createScaledBitmap(decoded,
-                Math.max(1, Math.round(decoded.getWidth() * scale)),
-                Math.max(1, Math.round(decoded.getHeight() * scale)), true);
-        if (scaled != decoded) decoded.recycle();
-        return scaled;
+        return LocalImage.decode(this, uri, 1600);
     }
 
     private JSONObject buildProfile(List<ViewResult> results) throws Exception {
@@ -456,7 +455,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                 resultList.addView(browQuality, browQualityParams);
             }
 
-            TextView guideTitle = makeText("GUÍAS ANATÓMICAS SOBRE LA FOTOGRAFÍA", 11,
+            TextView guideTitle = makeText("TOCA LA FOTO PARA AMPLIAR CADA CEJA", 11,
                     0xFF55DDE8, true);
             LinearLayout.LayoutParams guideTitleParams = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -509,6 +508,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         resultList.addView(liveButton, liveParams);
         liveButton.setOnClickListener(v -> {
             Intent intent = new Intent(this, MainActivity.class);
+            intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
             startActivity(intent);
         });
 
@@ -568,12 +568,9 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
     @Override protected void onDestroy() {
         destroyed = true;
         analysisExecutor.shutdownNow();
-        synchronized (ownedPreviewBitmaps) {
-            for (Bitmap bitmap : ownedPreviewBitmaps) {
-                if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
-            }
-            ownedPreviewBitmaps.clear();
-        }
+        // An in-flight decoder may still be reading these bitmaps. Let Android
+        // reclaim them once the view and worker have both released them.
+        ownedPreviewBitmaps.clear();
         super.onDestroy();
     }
 }

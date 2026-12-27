@@ -89,6 +89,7 @@ public final class CaptureIntakeActivity extends ComponentActivity {
         root.setPadding(dp(18), dp(22), dp(18), dp(24));
         root.setBackgroundColor(Color.rgb(5, 9, 16));
         scroll.addView(root);
+        EdgeInsets.apply(scroll);
         setContentView(scroll);
 
         TextView brand = text("BROWLAB", 25, Color.WHITE, true);

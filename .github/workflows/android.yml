@@ -114,11 +114,11 @@ jobs:
             echo "commit=$GITHUB_SHA"
             echo "variant=debug"
             echo "application_id=com.browlab.app.debug"
-            echo "version_code=4"
-            echo "version_name=0.3.1-debug"
+            echo "version_code=5"
+            echo "version_name=0.4.0-debug"
             echo "signing_mode=${BROWLAB_SIGNING_MODE:-unknown}"
             echo "certificate_sha256=$ACTUAL_CERT_SHA256"
-            echo "note=Includes first-pass relative 3D eyebrow anchor geometry; no metric mesh fusion or surface tracking yet."
+            echo "note=Anatomical references for testing only. No hair segmentation or removal guidance."
           } > app/build/outputs/apk/debug/BrowLab-build-info.txt
           ls -lh "$APK" app/build/outputs/apk/debug/BrowLab-build-info.txt
 
