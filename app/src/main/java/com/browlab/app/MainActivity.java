@@ -443,7 +443,7 @@ public final class MainActivity extends ComponentActivity {
             int[] required = {
                     70, 63, 105, 66, 107, 55, 65, 52, 53, 46,
                     300, 293, 334, 296, 336, 285, 295, 282, 283, 276,
-                    133, 362
+                    133, 362, 98, 327, 33, 263, 1
             };
             for (int index : required) {
                 if (index >= 0 && index < face.size()) {
