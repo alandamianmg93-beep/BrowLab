@@ -117,7 +117,7 @@ jobs:
             echo "version_name=0.3.1-debug"
             echo "signing_mode=${BROWLAB_SIGNING_MODE:-unknown}"
             echo "certificate_sha256=$ACTUAL_CERT_SHA256"
-            echo "note=This scan stores normalized landmarks and per-view 4x4 canonical-to-observed pose transforms; it does not fuse a metric 3D mesh."
+            echo "note=Includes first-pass relative 3D eyebrow anchor geometry; no metric mesh fusion or surface tracking yet."
           } > app/build/outputs/apk/debug/BrowLab-build-info.txt
           ls -lh "$APK" app/build/outputs/apk/debug/BrowLab-build-info.txt
 
