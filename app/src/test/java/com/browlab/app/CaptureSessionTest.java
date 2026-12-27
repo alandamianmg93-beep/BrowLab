@@ -22,6 +22,27 @@ public class CaptureSessionTest {
         assertFalse(session.isReadyForAnalysis());
     }
 
+    @Test public void unassessedCaptureRemainsReviewableWithoutInventedScore() {
+        CaptureSession session = new CaptureSession();
+        session.putUnassessed(CaptureSession.View.FRONT, "content://front",
+                CaptureSession.Source.PHONE_CAMERA, "visual indicators only");
+        CaptureSession.ImageEntry entry = session.get(CaptureSession.View.FRONT);
+        assertFalse(entry.qualityAssessed);
+        assertEquals(-1f, entry.qualityScore, 0f);
+        assertEquals(CaptureSession.State.NEEDS_REVIEW, entry.state);
+        session.accept(CaptureSession.View.FRONT);
+        assertEquals(CaptureSession.State.ACCEPTED, session.getState(CaptureSession.View.FRONT));
+    }
+
+    @Test public void rejectingUnassessedCapturePreservesItsUnassessedStatus() {
+        CaptureSession session = new CaptureSession();
+        session.putUnassessed(CaptureSession.View.LEFT, "content://left",
+                CaptureSession.Source.GALLERY_PHOTO, "low contrast indicator");
+        session.reject(CaptureSession.View.LEFT, "user rejected");
+        assertFalse(session.get(CaptureSession.View.LEFT).qualityAssessed);
+        assertEquals(CaptureSession.State.REJECTED, session.getState(CaptureSession.View.LEFT));
+    }
+
     @Test public void lowQualityImageCannotBeAccepted() {
         CaptureSession session = new CaptureSession();
         session.put(CaptureSession.View.FRONT, "content://blurred",
