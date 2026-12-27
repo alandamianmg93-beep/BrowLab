@@ -495,6 +495,10 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         orientationParams.topMargin = dp(12);
         resultList.addView(orientationReview, orientationParams);
 
+        if (ViewOrientationAssessor.classifyFront(results.get(0).noseOffset)
+                == ViewOrientationAssessor.Classification.FRONT_CANDIDATE) {
+            addMeshInspection(results.get(0));
+        }
         TextView scope = makeText(
                 "Este resultado contiene referencias faciales y orientación estimada. "
                 + "Todavía no es segmentación de vello, diseño automático de cejas ni medición en milímetros.",
@@ -531,6 +535,48 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                 11, 0xFF91A8B8, false);
         liveNote.setPadding(0, dp(10), 0, 0);
         resultList.addView(liveNote);
+    }
+
+    private void addMeshInspection(ViewResult front) {
+        try {
+            float[][] xyz=new float[front.points.length()][3];
+            for (int i=0;i<xyz.length;i++) {
+                JSONArray p=front.points.getJSONArray(i);
+                for (int a=0;a<3;a++) xyz[i][a]=(float)p.getDouble(a);
+            }
+            RelativeFaceMesh mesh=new RelativeFaceMesh(xyz,front.previewBitmap.getWidth(),
+                    front.previewBitmap.getHeight());
+            TextView title=makeText("SUPERFICIE FACIAL ESTIMADA",17,0xFFFFFFFF,true);
+            title.setPadding(0,dp(20),0,dp(8));
+            resultList.addView(title);
+            resultList.addView(makeText("Gira y amplía la geometría de la vista frontal. "
+                    + "La profundidad es la estimación de MediaPipe. La textura procede de esta foto; "
+                    + "las regiones invisibles quedan sin representar. Las líneas cian son referencias "
+                    + "anatómicas del modelo. No es una fusión de las tres vistas.",
+                    12,0xFFB7C9D5,false));
+            MeshInspectionView view=new MeshInspectionView(this,mesh,front.previewBitmap);
+            resultList.addView(view,new LinearLayout.LayoutParams(-1,dp(320)));
+            LinearLayout buttons=new LinearLayout(this);
+            Button mode=new Button(this);
+            mode.setText("Ver textura");
+            mode.setAllCaps(false);
+            mode.setOnClickListener(v -> {
+                boolean textured=!mode.isSelected();
+                mode.setSelected(textured);
+                mode.setText(textured?"Ver anatomía":"Ver textura");
+                view.setTextured(textured);
+            });
+            buttons.addView(mode,new LinearLayout.LayoutParams(0,dp(48),1));
+            Button reset=new Button(this);
+            reset.setText("Centrar");
+            reset.setAllCaps(false);
+            reset.setOnClickListener(v -> view.reset());
+            buttons.addView(reset,new LinearLayout.LayoutParams(0,dp(48),1));
+            resultList.addView(buttons);
+        } catch(Exception invalid) {
+            resultList.addView(makeText("La superficie estimada no se pudo construir con esta vista.",
+                    12,0xFFFFD18A,false));
+        }
     }
 
     private String orientationDescription(int viewIndex, float offset) {

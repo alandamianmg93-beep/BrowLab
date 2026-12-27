@@ -63,3 +63,14 @@ REDMAGIC 9S Pro la alineación, la iluminación, la estabilidad al girar y los
 resultados del vídeo. El APK continúa siendo de evaluación. Todavía no existe
 segmentación de vello, reconstrucción 3D fusionada, asistente conversacional
 ni modo de depilación validado.
+
+## Inspección de superficie estimada
+
+Se añadió un visor interactivo de la observación frontal mediante la topología
+de 468 vértices de MediaPipe (898 triángulos, Apache 2.0). La rotación y ampliación
+se aplican a las tres coordenadas de los puntos; la textura opcional reutiliza
+los píxeles de la foto frontal. Se ocultan triángulos orientados fuera de la
+vista de origen o de destino. La profundidad es relativa y aproximada, y la
+textura lateral sigue siendo una reproyección, no una observación de ese lado.
+No se fusionan vistas, ni se generan superficies posteriores, ni se habilita
+la depilación desde el modelo. Licencia incluida en assets.
