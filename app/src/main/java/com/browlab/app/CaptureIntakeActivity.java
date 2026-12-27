@@ -130,6 +130,14 @@ public final class CaptureIntakeActivity extends ComponentActivity {
         videoParams.topMargin = dp(14);
         root.addView(video, videoParams);
 
+        Button clearSession = button("BORRAR SESIÓN DE CAPTURA");
+        clearSession.setTextColor(0xFFFFC0B8);
+        LinearLayout.LayoutParams clearParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(44));
+        clearParams.topMargin = dp(10);
+        root.addView(clearSession, clearParams);
+        clearSession.setOnClickListener(v -> confirmClearSession());
+
         TextView privacy = text(
                 "Las imágenes se seleccionan desde el almacenamiento del teléfono. "
                 + "BrowLab no las sube a ningún servidor desde esta pantalla.", 11, 0xFF8298A8, false);
@@ -390,6 +398,57 @@ public final class CaptureIntakeActivity extends ComponentActivity {
     private int indexOf(CaptureSession.View view) {
         for (int i = 0; i < views.length; i++) if (views[i] == view) return i;
         return 0;
+    }
+
+    private void confirmClearSession() {
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Borrar sesión de captura")
+                .setMessage("Se eliminarán las tres selecciones, las fotos capturadas por BrowLab y los fotogramas generados. Las imágenes originales elegidas desde la galería no se borrarán.")
+                .setNegativeButton("Cancelar", null)
+                .setPositiveButton("Borrar sesión", (dialog, which) -> clearCaptureSession())
+                .show();
+    }
+
+    private void clearCaptureSession() {
+        for (CaptureSession.View view : CaptureSession.View.values()) {
+            CaptureSession.ImageEntry entry = session.get(view);
+            if (entry == null) continue;
+            Uri uri = Uri.parse(entry.uri);
+            try {
+                if (entry.source == CaptureSession.Source.PHONE_CAMERA) {
+                    // These MediaStore rows were created by BrowLab for this capture session.
+                    getContentResolver().delete(uri, null, null);
+                } else if (entry.source == CaptureSession.Source.GALLERY_PHOTO) {
+                    getContentResolver().releasePersistableUriPermission(
+                            uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                } else if (entry.source == CaptureSession.Source.VIDEO_FRAME) {
+                    deleteOwnedVideoFrame(uri);
+                }
+            } catch (Exception error) {
+                android.util.Log.w("BrowLabCapture", "Could not release owned capture resource.", error);
+            }
+            ImageView preview = previews[indexOf(view)];
+            preview.setImageDrawable(null);
+        }
+        session.clear();
+        getSharedPreferences(SESSION_PREFERENCES, MODE_PRIVATE).edit()
+                .remove(SESSION_SNAPSHOT_KEY).commit();
+        refreshUi();
+        Toast.makeText(this,
+                "Sesión borrada. Las imágenes originales de la galería se conservaron.",
+                Toast.LENGTH_LONG).show();
+    }
+
+    /** Deletes only files inside BrowLab's private capture_frames directory. */
+    private void deleteOwnedVideoFrame(Uri uri) throws Exception {
+        if (!"file".equals(uri.getScheme()) || uri.getPath() == null) return;
+        File captureDirectory = new File(getFilesDir(), "capture_frames").getCanonicalFile();
+        File candidate = new File(uri.getPath()).getCanonicalFile();
+        if (captureDirectory.equals(candidate.getParentFile())) {
+            // The URI came from a BrowLab-generated JPEG in the app-private directory.
+            //noinspection ResultOfMethodCallIgnored
+            candidate.delete();
+        }
     }
 
     /** Saves selected image URIs and review states locally, never the source video. */
