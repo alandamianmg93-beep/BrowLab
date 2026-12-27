@@ -76,10 +76,17 @@ public final class MainActivity extends ComponentActivity {
     private static final class FrameTransform {
         final Matrix matrix;
         final long cameraRequestId;
+        final int rawImageWidth;
+        final int rawImageHeight;
+        final int rotationDegrees;
 
-        FrameTransform(Matrix matrix, long cameraRequestId) {
+        FrameTransform(Matrix matrix, long cameraRequestId,
+                       int rawImageWidth, int rawImageHeight, int rotationDegrees) {
             this.matrix = matrix == null ? null : new Matrix(matrix);
             this.cameraRequestId = cameraRequestId;
+            this.rawImageWidth = rawImageWidth;
+            this.rawImageHeight = rawImageHeight;
+            this.rotationDegrees = rotationDegrees;
         }
     }
 
@@ -488,8 +495,12 @@ public final class MainActivity extends ComponentActivity {
 
             float[] matrixValues = new float[9];
             frameTransform.matrix.getValues(matrixValues);
-            float[] previewCoordinates = BrowCoordinateMapper.mapNormalizedPoints(
-                    normalizedCoordinates, input.getWidth(), input.getHeight(), matrixValues);
+            float[] previewCoordinates = BrowCoordinateMapper.mapUprightNormalizedPointsToPreview(
+                    normalizedCoordinates,
+                    frameTransform.rawImageWidth,
+                    frameTransform.rawImageHeight,
+                    frameTransform.rotationDegrees,
+                    matrixValues);
 
             Map<Integer, PointF> points = new HashMap<>();
             for (int i = 0; i < required.length; i++) {
@@ -957,7 +968,10 @@ public final class MainActivity extends ComponentActivity {
             Matrix frameToPreview = null;
             try {
                 ImageProxyTransformFactory transformFactory = new ImageProxyTransformFactory();
-                transformFactory.setUsingCropRect(true);
+                // The detector bitmap is converted from the complete ImageProxy buffer.
+                // We therefore map full-buffer coordinates (not crop-local coordinates),
+                // while CameraX applies the ImageProxy rotation in this transform.
+                transformFactory.setUsingCropRect(false);
                 transformFactory.setUsingRotationDegrees(true);
                 OutputTransform sourceTransform = transformFactory.getOutputTransform(imageProxy);
                 OutputTransform targetTransform = previewOutputTransform;
@@ -989,7 +1003,12 @@ public final class MainActivity extends ComponentActivity {
 
             long now = SystemClock.uptimeMillis();
             long timestamp = lastTimestamp.updateAndGet(previous -> Math.max(now, previous + 1));
-            frameTransforms.put(timestamp, new FrameTransform(frameToPreview, frameCameraRequestId));
+            frameTransforms.put(timestamp, new FrameTransform(
+                    frameToPreview,
+                    frameCameraRequestId,
+                    imageProxy.getWidth(),
+                    imageProxy.getHeight(),
+                    rotation));
             trimOldFrameTransforms();
             try {
                 landmarker.detectAsync(mpImage, imageOptions, timestamp);
