@@ -68,6 +68,7 @@ public final class MainActivity extends ComponentActivity {
     private final ExecutorService cameraExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService captureExecutor = Executors.newSingleThreadExecutor();
     private final AtomicLong lastTimestamp = new AtomicLong(0L);
+    private final AtomicLong cameraRequestId = new AtomicLong(0L);
 
     private PreviewView previewView;
     private BrowOverlayView overlayView;
@@ -570,56 +571,81 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void startCamera(CameraSelector selector) {
-        ListenableFuture<ProcessCameraProvider> cameraFuture = ProcessCameraProvider.getInstance(this);
+        final long requestId = cameraRequestId.incrementAndGet();
+        statusText.setText(selector == CameraSelector.DEFAULT_BACK_CAMERA
+                ? "Preparando cámara trasera…" : "Preparando cámara frontal…");
+        ListenableFuture<ProcessCameraProvider> cameraFuture =
+                ProcessCameraProvider.getInstance(this);
         cameraFuture.addListener(() -> {
+            if (requestId != cameraRequestId.get() || isFinishing() || isDestroyed()) return;
             try {
-                cameraProvider = cameraFuture.get();
-                Preview.Builder previewBuilder = new Preview.Builder();
-                boolean stabilizationSupported = Preview.getPreviewCapabilities(
-                        cameraProvider.getCameraInfo(selector)).isStabilizationSupported();
-                if (stabilizationSupported) {
-                    previewBuilder.setPreviewStabilizationEnabled(true);
+                ProcessCameraProvider provider = cameraFuture.get();
+                if (!provider.hasCamera(selector)) {
+                    throw new IllegalStateException("La cámara solicitada no está disponible.");
                 }
-                Preview preview = previewBuilder.build();
+                cameraProvider = provider;
+
+                Preview preview = new Preview.Builder().build();
                 preview.setSurfaceProvider(previewView.getSurfaceProvider());
-
-                ImageCapture stillCapture = new ImageCapture.Builder()
-                        .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
-                        .build();
-                imageCapture = stillCapture;
-
                 ImageAnalysis analysis = new ImageAnalysis.Builder()
                         .setTargetResolution(new android.util.Size(640, 480))
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                         .build();
                 analysis.setAnalyzer(cameraExecutor, this::analyzeFrame);
+                ImageCapture stillCapture = new ImageCapture.Builder()
+                        .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                        .build();
 
-                cameraProvider.unbindAll();
                 if (previewView.getWidth() <= 0 || previewView.getHeight() <= 0) {
-                    previewView.post(() -> startCamera(selector));
+                    previewView.post(() -> {
+                        if (requestId == cameraRequestId.get()) startCamera(selector);
+                    });
                     return;
                 }
                 ViewPort viewPort = previewView.getViewPort();
                 if (viewPort == null) {
-                    int viewWidth = previewView.getWidth();
-                    int viewHeight = previewView.getHeight();
-                    int displayRotation = previewView.getDisplay() != null
-                            ? previewView.getDisplay().getRotation() : getWindowManager().getDefaultDisplay().getRotation();
+                    int rotation = previewView.getDisplay() != null
+                            ? previewView.getDisplay().getRotation()
+                            : getWindowManager().getDefaultDisplay().getRotation();
                     viewPort = new ViewPort.Builder(
-                            new Rational(viewWidth, viewHeight), displayRotation)
+                            new Rational(previewView.getWidth(), previewView.getHeight()), rotation)
                             .setScaleType(ViewPort.FILL_CENTER)
                             .build();
                 }
-                UseCaseGroup useCaseGroup = new UseCaseGroup.Builder()
+                UseCaseGroup fullGroup = new UseCaseGroup.Builder()
                         .setViewPort(viewPort)
                         .addUseCase(preview)
                         .addUseCase(analysis)
                         .addUseCase(stillCapture)
                         .build();
-                activeCamera = cameraProvider.bindToLifecycle(this, selector, useCaseGroup);
+
+                provider.unbindAll();
+                try {
+                    // Do not request preview stabilization: it narrows the camera's
+                    // supported stream combinations on several multi-camera devices.
+                    activeCamera = provider.bindToLifecycle(this, selector, fullGroup);
+                    imageCapture = stillCapture;
+                } catch (IllegalArgumentException unsupportedThreeStreams) {
+                    // Keep the essential live analyzer + preview working. Detail-photo
+                    // capture is optional and must never prevent the live camera opening.
+                    provider.unbindAll();
+                    UseCaseGroup liveGroup = new UseCaseGroup.Builder()
+                            .setViewPort(viewPort)
+                            .addUseCase(preview)
+                            .addUseCase(analysis)
+                            .build();
+                    activeCamera = provider.bindToLifecycle(this, selector, liveGroup);
+                    imageCapture = null;
+                    runOnUiThread(() -> statusText.setText(
+                            "Cámara activa · captura de detalle no compatible en esta configuración."));
+                }
+
+                final Camera boundCamera = activeCamera;
                 runOnUiThread(() -> {
+                    if (requestId != cameraRequestId.get()) return;
                     if (selector == CameraSelector.DEFAULT_BACK_CAMERA
-                            && activeCamera.getCameraInfo().hasFlashUnit()) {
+                            && boundCamera != null
+                            && boundCamera.getCameraInfo().hasFlashUnit()) {
                         flashButton.setText("FLASH LED TRASERO: APAGADO");
                         flashButton.setEnabled(true);
                     } else if (selector == CameraSelector.DEFAULT_FRONT_CAMERA) {
@@ -629,12 +655,19 @@ public final class MainActivity extends ComponentActivity {
                         flashButton.setText("FLASH NO DISPONIBLE");
                         flashButton.setEnabled(false);
                     }
+                    detailCaptureButton.setEnabled(
+                            selector == CameraSelector.DEFAULT_FRONT_CAMERA
+                                    && !scanMode && imageCapture != null);
+                    if (imageCapture != null) {
+                        statusText.setText("Cámara activa · análisis facial en tiempo real");
+                    }
                 });
-                if (selector == CameraSelector.DEFAULT_FRONT_CAMERA && !scanMode) {
-                    runOnUiThread(() -> detailCaptureButton.setEnabled(true));
-                }
             } catch (Exception error) {
-                runOnUiThread(() -> statusText.setText("No se pudo abrir la cámara: " + error.getMessage()));
+                if (requestId != cameraRequestId.get()) return;
+                imageCapture = null;
+                activeCamera = null;
+                String detail = error.getClass().getSimpleName() + ": " + error.getMessage();
+                runOnUiThread(() -> statusText.setText("No se pudo abrir la cámara: " + detail));
             }
         }, ContextCompat.getMainExecutor(this));
     }
