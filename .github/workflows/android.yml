@@ -77,8 +77,21 @@ jobs:
             echo "::warning::Persistent signing secrets are not configured. This APK can be installed cleanly, but a later CI APK may not be accepted as an update."
           fi
 
-      - name: Run unit tests and build debug APK
-        run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
+      - name: Run unit tests and build debug APK (retry transient repository failures)
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            echo "Build/test attempt $attempt of 3"
+            if gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug; then
+              exit 0
+            fi
+            if [[ "$attempt" -lt 3 ]]; then
+              echo "Build did not complete. Retrying after a short delay in case a dependency repository is rate-limiting requests."
+              sleep $((attempt * 15))
+            fi
+          done
+          echo "::error::Unit tests and APK build failed after 3 attempts."
+          exit 1
 
       - name: Verify APK and write build metadata
         run: |
