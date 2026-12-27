@@ -309,13 +309,11 @@ public final class MainActivity extends ComponentActivity {
         toolsRow.addView(flashButton, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.MATCH_PARENT, 1f));
 
+        // The live viewer is a continuous video-analysis surface, not a photo mode.
+        // Still-photo capture belongs only to the dedicated photo-intake flow.
         detailCaptureButton = makeButton("CAPTURAR DETALLE");
+        detailCaptureButton.setVisibility(View.GONE);
         detailCaptureButton.setEnabled(false);
-        detailCaptureButton.setOnClickListener(v -> captureBrowDetail());
-        LinearLayout.LayoutParams detailParams = new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.MATCH_PARENT, 1f);
-        detailParams.leftMargin = dp(8);
-        toolsRow.addView(detailCaptureButton, detailParams);
 
         LinearLayout editRow = new LinearLayout(this);
         editRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -945,9 +943,9 @@ public final class MainActivity extends ComponentActivity {
                         .build();
                 analysis.setAnalyzer(cameraExecutor,
                         imageProxy -> analyzeFrame(imageProxy, requestId));
-                ImageCapture stillCapture = new ImageCapture.Builder()
-                        .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                        .build();
+                // Live mode intentionally binds no ImageCapture use case.
+                // CameraX streams frames continuously to MediaPipe through ImageAnalysis.
+                imageCapture = null;
 
                 if (previewView.getWidth() <= 0 || previewView.getHeight() <= 0) {
                     previewView.post(() -> {
@@ -965,33 +963,16 @@ public final class MainActivity extends ComponentActivity {
                             .setScaleType(ViewPort.FILL_CENTER)
                             .build();
                 }
-                UseCaseGroup fullGroup = new UseCaseGroup.Builder()
+                UseCaseGroup liveVideoGroup = new UseCaseGroup.Builder()
                         .setViewPort(viewPort)
                         .addUseCase(preview)
                         .addUseCase(analysis)
-                        .addUseCase(stillCapture)
                         .build();
 
                 provider.unbindAll();
-                try {
-                    // Do not request preview stabilization: it narrows the camera's
-                    // supported stream combinations on several multi-camera devices.
-                    activeCamera = provider.bindToLifecycle(this, selector, fullGroup);
-                    imageCapture = stillCapture;
-                } catch (IllegalArgumentException unsupportedThreeStreams) {
-                    // Keep the essential live analyzer + preview working. Detail-photo
-                    // capture is optional and must never prevent the live camera opening.
-                    provider.unbindAll();
-                    UseCaseGroup liveGroup = new UseCaseGroup.Builder()
-                            .setViewPort(viewPort)
-                            .addUseCase(preview)
-                            .addUseCase(analysis)
-                            .build();
-                    activeCamera = provider.bindToLifecycle(this, selector, liveGroup);
-                    imageCapture = null;
-                    runOnUiThread(() -> statusText.setText(
-                            "Cámara activa · captura de detalle no compatible en esta configuración."));
-                }
+                // Preview displays the continuous camera stream; ImageAnalysis feeds
+                // every latest frame to FaceLandmarker LIVE_STREAM. No photo use case.
+                activeCamera = provider.bindToLifecycle(this, selector, liveVideoGroup);
 
                 final Camera boundCamera = activeCamera;
                 frontCameraActive = selector == CameraSelector.DEFAULT_FRONT_CAMERA;
@@ -1012,12 +993,10 @@ public final class MainActivity extends ComponentActivity {
                         flashButton.setText("FLASH NO DISPONIBLE");
                         flashButton.setEnabled(false);
                     }
-                    detailCaptureButton.setEnabled(
-                            selector == CameraSelector.DEFAULT_FRONT_CAMERA
-                                    && !scanMode && imageCapture != null);
-                    if (imageCapture != null) {
-                        statusText.setText("Cámara activa · análisis facial en tiempo real");
-                    }
+                    detailCaptureButton.setEnabled(false);
+                    statusText.setText(selector == CameraSelector.DEFAULT_FRONT_CAMERA
+                            ? "Vídeo en vivo · cámara frontal · seguimiento facial activo. No se graba ni se guardan fotogramas."
+                            : "Vídeo en vivo · cámara trasera · seguimiento facial activo. No se graba ni se guardan fotogramas.");
                 });
             } catch (Exception error) {
                 if (requestId != cameraRequestId.get()) return;
