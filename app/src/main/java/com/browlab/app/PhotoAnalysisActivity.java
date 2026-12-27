@@ -244,7 +244,10 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
             for (java.util.Map.Entry<String, Float> entry : front.anatomy.getRatios().entrySet()) {
                 measurements.put("anatomy_" + entry.getKey(), entry.getValue());
             }
-            measurements.put("facialAsymmetryIndex", front.anatomy.getAsymmetryIndex());
+            measurements.put("facialBilateralDeviationIndex",
+                    front.anatomy.getFacialBilateralDeviationIndex());
+            measurements.put("browAnchorDeviationIndex",
+                    front.anatomy.getBrowAnchorDeviationIndex());
         }
         for (ViewResult result : results) {
             String prefix = "quality_" + result.key + "_";
@@ -324,6 +327,26 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
             params.topMargin = dp(10);
             resultList.addView(item, params);
+
+            if ("front".equals(result.key) && result.anatomy != null && result.anatomy.isValid()) {
+                TextView anatomySummary = makeText(
+                        "DESVIACIÓN BILATERAL FACIAL (2D): "
+                                + String.format(java.util.Locale.US, "%.4f",
+                                result.anatomy.getFacialBilateralDeviationIndex())
+                                + "\\nDESVIACIÓN ENTRE DOS ANCLAJES DE CEJA: "
+                                + String.format(java.util.Locale.US, "%.4f",
+                                result.anatomy.getBrowAnchorDeviationIndex())
+                                + "\\nEl primer índice usa cinco pares faciales y excluye las cejas. "
+                                + "El segundo compara solo dos landmarks; no representa la forma completa "
+                                + "ni la asimetría del vello.",
+                        12, 0xFFB7C9D5, false);
+                anatomySummary.setPadding(dp(13), dp(11), dp(13), dp(11));
+                anatomySummary.setBackgroundColor(0xFF111D29);
+                LinearLayout.LayoutParams anatomyParams = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                anatomyParams.topMargin = dp(7);
+                resultList.addView(anatomySummary, anatomyParams);
+            }
 
             TextView guideTitle = makeText("GUÍAS ANATÓMICAS SOBRE LA FOTOGRAFÍA", 11,
                     0xFF55DDE8, true);
