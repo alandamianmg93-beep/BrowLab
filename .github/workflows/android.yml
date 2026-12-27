@@ -8,11 +8,13 @@ on:
       - feature/browlab-experience-redesign
       - fix/coordinate-mapping-natural-brows
       - fix/reliable-capture-and-installation
+      - feature/photo-video-intake
   pull_request:
     branches:
       - main
       - feature/browlab-experience-redesign
       - fix/coordinate-mapping-natural-brows
+      - fix/portrait-camera-first-layout
   workflow_dispatch:
 
 concurrency:
