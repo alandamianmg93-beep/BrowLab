@@ -264,8 +264,8 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
 
     /** Samples the full bitmap into a small grid; image indicators remain advisory. */
     private ImageQualityAssessor.Metrics assessImageQuality(Bitmap bitmap) {
-        int sampleWidth = Math.min(160, bitmap.getWidth());
-        int sampleHeight = Math.min(160, bitmap.getHeight());
+        int sampleWidth = Math.max(3, Math.min(160, bitmap.getWidth()));
+        int sampleHeight = Math.max(3, Math.min(160, bitmap.getHeight()));
         int[] pixels = new int[sampleWidth * sampleHeight];
         for (int y = 0; y < sampleHeight; y++) {
             int sourceY = Math.min(bitmap.getHeight() - 1,
