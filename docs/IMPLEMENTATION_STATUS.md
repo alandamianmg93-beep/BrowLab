@@ -23,7 +23,7 @@ Este documento separa el código presente de las funciones deseadas. No se consi
 - Escaneo multivista preliminar con tres capturas estabilizadas: frontal y dos giros. El registro automático exige cinco o más fotogramas y estabilidad temporal de referencias de ojos, mejillas, cejas y contorno; también permite un intento manual.
 - Pruebas unitarias de geometría de guías y estabilidad temporal.
 - Perfil de esquema 2 que valida tres matrices faciales 4×4; los perfiles heredados de esquema 1 siguen siendo legibles.
-- CI con pruebas unitarias, ensamblado debug, verificación de firma del APK y metadatos de compilación. La última verificación completa exitosa corresponde al commit `45d575d5b76d885e84e6ffb7264cc6985fec9aa7`; los commits posteriores están en una nueva ejecución CI.
+- CI con pruebas unitarias, ensamblado debug, verificación de firma del APK y metadatos de compilación. La ejecución #101 terminó correctamente para el commit `a04e420883487477c9b1053916f714791abb9e3b` (PR y push).
 - La compilación inspeccionada registró `signing_mode=ephemeral`; todavía no se han configurado secretos para una firma persistente, así que no se garantiza la actualización sobre APK anteriores.
 
 ## Parcial o limitado
