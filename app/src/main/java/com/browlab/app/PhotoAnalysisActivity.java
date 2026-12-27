@@ -7,6 +7,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
@@ -46,6 +47,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
     private LinearLayout resultList;
     private ProgressBar progress;
     private volatile boolean destroyed;
+    private final List<Bitmap> ownedPreviewBitmaps = Collections.synchronizedList(new ArrayList<>());
 
     private static final class ViewResult {
         final String key;
@@ -55,9 +57,10 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         final float faceWidth;
         final float faceHeight;
         final float eyeDistance;
+        final Bitmap previewBitmap;
 
         ViewResult(String key, int landmarkCount, JSONArray points, JSONArray pose,
-                   float faceWidth, float faceHeight, float eyeDistance) {
+                   float faceWidth, float faceHeight, float eyeDistance, Bitmap previewBitmap) {
             this.key = key;
             this.landmarkCount = landmarkCount;
             this.points = points;
@@ -65,6 +68,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
             this.faceWidth = faceWidth;
             this.faceHeight = faceHeight;
             this.eyeDistance = eyeDistance;
+            this.previewBitmap = previewBitmap;
         }
     }
 
@@ -137,6 +141,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                 Bitmap bitmap = decodeAndScale(Uri.parse(uris[i]));
                 if (bitmap == null) throw new IllegalStateException(
                         "No se pudo abrir la fotografía de " + labels[i] + ".");
+                ownedPreviewBitmaps.add(bitmap);
                 try {
                     MPImage mpImage = new BitmapImageBuilder(bitmap).build();
                     FaceLandmarkerResult result;
@@ -176,9 +181,9 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
 
                     float eyeDistance = distance(face.get(133), face.get(362));
                     results.add(new ViewResult(keys[i], face.size(), points, pose,
-                            Math.max(0f, maxX - minX), Math.max(0f, maxY - minY), eyeDistance));
+                            Math.max(0f, maxX - minX), Math.max(0f, maxY - minY), eyeDistance, bitmap));
                 } finally {
-                    bitmap.recycle();
+                    // Retain the analysed pixels for the result overlay; release them in onDestroy.
                 }
             }
 
@@ -260,6 +265,23 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
             params.topMargin = dp(10);
             resultList.addView(item, params);
+
+            TextView guideTitle = makeText("GUÍAS ANATÓMICAS SOBRE LA FOTOGRAFÍA", 11,
+                    0xFF55DDE8, true);
+            LinearLayout.LayoutParams guideTitleParams = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            guideTitleParams.topMargin = dp(10);
+            resultList.addView(guideTitle, guideTitleParams);
+
+            FrameLayout imageFrame = new FrameLayout(this);
+            imageFrame.setBackgroundColor(0xFF09121B);
+            imageFrame.addView(new BrowPhotoOverlayView(this, result.previewBitmap, result.points),
+                    new FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+            LinearLayout.LayoutParams imageParams = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(260));
+            imageParams.topMargin = dp(6);
+            resultList.addView(imageFrame, imageParams);
         }
         TextView scope = makeText(
                 "Este resultado contiene referencias faciales y orientación estimada. "
@@ -320,6 +342,12 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
     @Override protected void onDestroy() {
         destroyed = true;
         analysisExecutor.shutdownNow();
+        synchronized (ownedPreviewBitmaps) {
+            for (Bitmap bitmap : ownedPreviewBitmaps) {
+                if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
+            }
+            ownedPreviewBitmaps.clear();
+        }
         super.onDestroy();
     }
 }
