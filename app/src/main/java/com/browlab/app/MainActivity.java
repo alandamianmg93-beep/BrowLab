@@ -71,6 +71,10 @@ public final class MainActivity extends ComponentActivity {
     private final ExecutorService cameraExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService captureExecutor = Executors.newSingleThreadExecutor();
     private static final int MAX_PENDING_FRAME_TRANSFORMS = 16;
+    private static final int[] SCAN_STABILITY_LANDMARKS = {
+            1, 10, 33, 55, 63, 70, 105, 133, 152,
+            234, 263, 276, 282, 293, 300, 334, 362, 454
+    };
     private final AtomicLong lastTimestamp = new AtomicLong(0L);
     private final AtomicLong cameraRequestId = new AtomicLong(0L);
     private final AtomicLong previewTransformVersion = new AtomicLong(0L);
@@ -669,6 +673,12 @@ public final class MainActivity extends ComponentActivity {
         }
         int pointCount = frames.get(frames.size() - 1).size();
         if (pointCount < 455) return null;
+
+        // Nose yaw alone is not enough: key eye, cheek, brow and face-outline
+        // landmarks must also remain steady across the sampled live frames.
+        if (!LandmarkStability.isStable(frames, SCAN_STABILITY_LANDMARKS, 0.018f)) {
+            return null;
+        }
 
         double meanOffset = 0d;
         for (List<float[]> frame : frames) {
