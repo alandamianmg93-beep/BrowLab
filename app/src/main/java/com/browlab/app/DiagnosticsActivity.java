@@ -129,6 +129,16 @@ public final class DiagnosticsActivity extends ComponentActivity {
             }
 
             try {
+                checkViewOrientationEngine();
+                passed++;
+                publish("Consistencia de vistas", true,
+                        "Calculó una pista nasal 2D, reconoció candidato frontal y detectó perfiles opuestos.");
+            } catch (Exception error) {
+                failed++;
+                publish("Consistencia de vistas", false, safeMessage(error));
+            }
+
+            try {
                 if (!getFilesDir().exists() || !getFilesDir().canWrite()) {
                     throw new IllegalStateException("El directorio local de la aplicación no es escribible.");
                 }
@@ -236,6 +246,29 @@ public final class DiagnosticsActivity extends ComponentActivity {
                 ImageQualityAssessor.analyze(960, 960, width, height, textured);
         if (!(texturedMetrics.laplacianVariance > flatMetrics.laplacianVariance)) {
             throw new IllegalStateException("El indicador de detalle no responde a la textura.");
+        }
+    }
+
+    private void checkViewOrientationEngine() {
+        float[][] points = new float[478][3];
+        points[1] = new float[]{0.56f, 0.5f, 0f};
+        points[234] = new float[]{0.2f, 0.5f, 0f};
+        points[454] = new float[]{0.8f, 0.5f, 0f};
+        float frontOffset = ViewOrientationAssessor.noseOffset(points);
+        if (ViewOrientationAssessor.classifyFront(frontOffset)
+                != ViewOrientationAssessor.Classification.FRONT_CANDIDATE) {
+            throw new IllegalStateException("No se reconoció la vista frontal sintética.");
+        }
+        points[1][0] = 0.68f;
+        float sideA = ViewOrientationAssessor.noseOffset(points);
+        points[1][0] = 0.32f;
+        float sideB = ViewOrientationAssessor.noseOffset(points);
+        if (ViewOrientationAssessor.classifyProfile(sideA)
+                        != ViewOrientationAssessor.Classification.PROFILE_CANDIDATE
+                || ViewOrientationAssessor.classifyProfile(sideB)
+                        != ViewOrientationAssessor.Classification.PROFILE_CANDIDATE
+                || !ViewOrientationAssessor.profilesPointInOppositeImageDirections(sideA, sideB)) {
+            throw new IllegalStateException("No se reconocieron los perfiles sintéticos opuestos.");
         }
     }
 
