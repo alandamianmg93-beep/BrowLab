@@ -844,7 +844,7 @@ public final class MainActivity extends ComponentActivity {
         detailCaptureButton.setEnabled(false);
         startCamera(CameraSelector.DEFAULT_FRONT_CAMERA);
         statusText.setText(saved
-                ? "Perfil multivista guardado. Contiene landmarks 2D y profundidad estimada; no es reconstrucción 3D métrica. No se guardaron imágenes ni vídeo."
+                ? "Perfil multivista guardado con landmarks 3D estimados y matrices faciales 4×4 por vista. No es una reconstrucción 3D métrica ni una malla fusionada. No se guardaron imágenes ni vídeo."
                 : "No se pudo guardar el perfil multivista. Revisa la iluminación y repite el escaneo.");
     }
 
