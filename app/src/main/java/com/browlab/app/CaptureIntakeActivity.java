@@ -213,8 +213,8 @@ public final class CaptureIntakeActivity extends ComponentActivity {
         try {
             Bitmap bitmap = decodeUri(uri);
             if (bitmap == null) throw new IllegalStateException("La cámara no devolvió una imagen legible.");
-            session.put(views[slot], uri.toString(), CaptureSession.Source.PHONE_CAMERA,
-                    0.90f, "Fotografía capturada; pendiente de revisión visual.");
+            session.putUnassessed(views[slot], uri.toString(), CaptureSession.Source.PHONE_CAMERA,
+                    "Indicadores visuales: " + assessBitmap(bitmap));
             previews[slot].setImageBitmap(bitmap);
             refreshUi();
         } catch (Exception error) {
@@ -240,8 +240,8 @@ public final class CaptureIntakeActivity extends ComponentActivity {
         try {
             Bitmap bitmap = decodeUri(uri);
             if (bitmap == null) throw new IllegalStateException("No se pudo decodificar la imagen.");
-            session.put(views[slot], uri.toString(), CaptureSession.Source.GALLERY_PHOTO,
-                    0.90f, "Imagen importada; pendiente de revisión visual.");
+            session.putUnassessed(views[slot], uri.toString(), CaptureSession.Source.GALLERY_PHOTO,
+                    "Indicadores visuales: " + assessBitmap(bitmap));
             previews[slot].setImageBitmap(bitmap);
             refreshUi();
         } catch (Exception error) {
@@ -338,8 +338,8 @@ public final class CaptureIntakeActivity extends ComponentActivity {
                 throw new IllegalStateException("Falló la compresión JPEG.");
             }
             stream.flush();
-            session.put(view, Uri.fromFile(output).toString(), CaptureSession.Source.VIDEO_FRAME,
-                    0.90f, "Fotograma elegido manualmente; pendiente de revisión visual.");
+            session.putUnassessed(view, Uri.fromFile(output).toString(), CaptureSession.Source.VIDEO_FRAME,
+                    "Indicadores visuales: " + assessBitmap(frame));
             ImageView preview = previews[indexOf(view)];
             preview.setImageBitmap(BitmapFactory.decodeFile(output.getAbsolutePath()));
             refreshUi();
@@ -349,6 +349,25 @@ public final class CaptureIntakeActivity extends ComponentActivity {
             Toast.makeText(this, "No se pudo guardar el fotograma: " + error.getMessage(),
                     Toast.LENGTH_LONG).show();
         }
+    }
+
+    /** Basic visual indicators only; they never decide whether a face view is acceptable. */
+    private String assessBitmap(Bitmap bitmap) {
+        int sampleWidth = Math.min(128, bitmap.getWidth());
+        int sampleHeight = Math.min(128, bitmap.getHeight());
+        int[] pixels = new int[sampleWidth * sampleHeight];
+        for (int y = 0; y < sampleHeight; y++) {
+            int sourceY = Math.min(bitmap.getHeight() - 1,
+                    Math.round(y * (bitmap.getHeight() - 1f) / Math.max(1, sampleHeight - 1)));
+            for (int x = 0; x < sampleWidth; x++) {
+                int sourceX = Math.min(bitmap.getWidth() - 1,
+                        Math.round(x * (bitmap.getWidth() - 1f) / Math.max(1, sampleWidth - 1)));
+                pixels[y * sampleWidth + x] = bitmap.getPixel(sourceX, sourceY);
+            }
+        }
+        ImageQualityAssessor.Metrics metrics = ImageQualityAssessor.analyze(
+                bitmap.getWidth(), bitmap.getHeight(), sampleWidth, sampleHeight, pixels);
+        return metrics.summary();
     }
 
     private Bitmap decodeUri(Uri uri) throws Exception {
@@ -394,7 +413,12 @@ public final class CaptureIntakeActivity extends ComponentActivity {
             } else {
                 String origin = entry.source == CaptureSession.Source.PHONE_CAMERA ? "Cámara"
                         : entry.source == CaptureSession.Source.GALLERY_PHOTO ? "Galería" : "Vídeo";
-                states[i].setText(origin + " · " + stateLabel(state));
+                String note = entry.qualityNote.isEmpty() ? "" : "\n" + entry.qualityNote;
+                String score = entry.qualityAssessed
+                        ? "\nPuntuación de preselección: " + String.format(java.util.Locale.US,
+                                "%.2f", entry.qualityScore)
+                        : "\nSin puntuación automática calibrada; se requiere revisión y análisis facial.";
+                states[i].setText(origin + " · " + stateLabel(state) + score + note);
             }
         }
     }
