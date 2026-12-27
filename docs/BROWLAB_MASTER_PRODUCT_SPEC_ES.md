@@ -426,3 +426,13 @@ Esta sección separa requisitos de producto, código existente y validación com
 - La interfaz explica que las zonas incluyen piel circundante y no son máscaras de pelo. No distinguen vello, maquillaje, tatuaje ni piel por sí solas.
 
 Este avance mejora la revisión de la calidad local antes de futuras etapas de segmentación, pero no detecta todavía pelo individual, densidad, dirección, grosor ni límites de depilación. Tampoco bloquea ni autoriza una recomendación estética.
+
+
+### Actualización de implementación — base de segmentación local
+
+- Se añadió BrowSegmentationContract para resolver etiquetas distintas de ceja izquierda, ceja derecha, piel y cabello. Rechaza una máscara genérica de cabello si no existen clases independientes de ambas cejas.
+- Se añadió BrowMaskAnalyzer para calcular estadísticas de mapas de confianza: cobertura, confianza media, componentes conectados, componente dominante, caja delimitadora y contacto con el borde.
+- Se añadieron pruebas unitarias para etiquetas, clases ausentes, máscara vacía, límites, confianza fuera de [0,1] y fragmentación.
+- Se documentó la revisión de licencias y datos en docs/BROW_SEGMENTATION_MODEL_RESEARCH_ES.md.
+
+**Estado de segmentación:** aún no existe un modelo aprobado ni pesos en assets; el APK no ejecuta segmentación de cejas. La capa de contrato y postprocesamiento es preparación verificable, no una función de visión terminada. Los conjuntos públicos con etiqueta CC BY 4.0 se mantienen como candidatos porque la procedencia de imágenes no está descrita suficientemente; los pesos derivados de conjuntos con restricciones no comerciales quedan descartados para el producto comercial. El runtime objetivo es MediaPipe ImageSegmenter local, que requiere un modelo TFLite con metadata y las clases indicadas.
