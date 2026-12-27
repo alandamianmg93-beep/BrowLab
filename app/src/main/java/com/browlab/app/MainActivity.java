@@ -8,6 +8,8 @@ import android.graphics.PointF;
 import android.util.Rational;
 import android.graphics.Matrix;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
@@ -69,6 +71,10 @@ public final class MainActivity extends ComponentActivity {
     private final ExecutorService cameraExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService captureExecutor = Executors.newSingleThreadExecutor();
     private static final int MAX_PENDING_FRAME_TRANSFORMS = 16;
+    private static final int[] SCAN_STABILITY_LANDMARKS = {
+            1, 10, 33, 55, 63, 70, 105, 133, 152,
+            234, 263, 276, 282, 293, 300, 334, 362, 454
+    };
     private final AtomicLong lastTimestamp = new AtomicLong(0L);
     private final AtomicLong cameraRequestId = new AtomicLong(0L);
     private final AtomicLong previewTransformVersion = new AtomicLong(0L);
@@ -114,12 +120,45 @@ public final class MainActivity extends ComponentActivity {
     private boolean showContours = true;
     private boolean showPoints = true;
     private volatile List<float[]> latestFaceLandmarks = new ArrayList<>();
+    private volatile float[] latestFacePoseMatrix;
     private final ArrayDeque<List<float[]>> recentLandmarkFrames = new ArrayDeque<>();
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private long lastAutomaticScanAttemptMs = 0L;
     private boolean scanMode = false;
+    private final Runnable scanProgressMonitor = new Runnable() {
+        @Override public void run() {
+            if (!scanMode || isFinishing() || isDestroyed()) return;
+
+            int frameCount;
+            synchronized (recentLandmarkFrames) {
+                frameCount = recentLandmarkFrames.size();
+            }
+            if (activeCamera == null) {
+                statusText.setText("Escaneo " + (scanStep + 1) + "/3 · preparando cámara trasera…");
+            } else if (frameCount < 5) {
+                statusText.setText("Escaneo " + (scanStep + 1) + "/3 · buscando rostro y estabilidad ("
+                        + frameCount + "/5 fotogramas). Mantén el rostro visible.");
+            } else {
+                long now = SystemClock.uptimeMillis();
+                if (now - lastAutomaticScanAttemptMs >= 1200L) {
+                    lastAutomaticScanAttemptMs = now;
+                    if (stableLandmarkSnapshot() != null) {
+                        captureScanView();
+                    } else {
+                        statusText.setText("Escaneo " + (scanStep + 1)
+                                + "/3 · estabilizando seguimiento facial…");
+                    }
+                }
+            }
+
+            if (scanMode) mainHandler.postDelayed(this, 250L);
+        }
+    };
     private int scanStep = 0;
     private double frontalNoseOffset = Double.NaN;
     private double firstTurnDelta = Double.NaN;
     private JSONObject scanViews = new JSONObject();
+    private JSONObject scanPoseMatrices = new JSONObject();
     private Button scanButton;
 
     @Override
@@ -233,7 +272,7 @@ public final class MainActivity extends ComponentActivity {
         statusText.setPadding(0, dp(7), 0, dp(12));
         bottomPanel.addView(statusText);
 
-        scanButton = makeButton("INICIAR ESCANEO FACIAL");
+        scanButton = makeButton("REGISTRAR VISTAS DEL ROSTRO");
         scanButton.setTextSize(13);
         scanButton.setTypeface(null, android.graphics.Typeface.BOLD);
         scanButton.setTextColor(Color.rgb(4, 17, 25));
@@ -434,7 +473,7 @@ public final class MainActivity extends ComponentActivity {
                     .setMinFacePresenceConfidence(0.55f)
                     .setMinTrackingConfidence(0.55f)
                     .setOutputFaceBlendshapes(false)
-                    .setOutputFacialTransformationMatrixes(false)
+                    .setOutputFacialTransformationMatrixes(true)
                     .setResultListener(this::onLandmarkerResult)
                     .setErrorListener(error -> runOnUiThread(() ->
                             statusText.setText("Error de seguimiento: " + error.getMessage())))
@@ -453,13 +492,17 @@ public final class MainActivity extends ComponentActivity {
             // Results can arrive after a camera switch. Never draw a result from the
             // previous camera session over the new preview.
             if (frameTransform == null
-                    || frameTransform.cameraRequestId != cameraRequestId.get()
-                    || frameTransform.previewTransformVersion != previewTransformVersion.get()) {
+                    || frameTransform.cameraRequestId != cameraRequestId.get()) {
                 return;
             }
 
             List<List<NormalizedLandmark>> faces = result.faceLandmarks();
+            List<float[]> facialMatrices = result.facialTransformationMatrixes()
+                    .orElse(new ArrayList<>());
+            float[] poseMatrix = facialMatrices.isEmpty() ? null : facialMatrices.get(0);
+            latestFacePoseMatrix = FacialPoseMatrix.copyIfValid(poseMatrix);
             if (faces == null || faces.isEmpty()) {
+                latestFacePoseMatrix = null;
                 runOnUiThread(() -> {
                     if (frameTransform.cameraRequestId != cameraRequestId.get()
                             || frameTransform.previewTransformVersion != previewTransformVersion.get()) return;
@@ -484,12 +527,19 @@ public final class MainActivity extends ComponentActivity {
                 while (recentLandmarkFrames.size() > 8) recentLandmarkFrames.removeFirst();
             }
 
-            if (frameTransform.matrix == null) {
+            // PreviewView can refresh its output transform during layout. Do not
+            // discard valid MediaPipe results: the scanner needs them to build its
+            // temporal-stability window. Only suppress overlay drawing for stale maps.
+            if (frameTransform.previewTransformVersion != previewTransformVersion.get()
+                    || frameTransform.matrix == null) {
                 runOnUiThread(() -> {
-                    if (frameTransform.cameraRequestId == cameraRequestId.get()
-                            && frameTransform.previewTransformVersion == previewTransformVersion.get()) {
-                        overlayView.clearFace();
-                        statusText.setText("Preparando la alineación de cámara…");
+                    if (frameTransform.cameraRequestId == cameraRequestId.get()) {
+                        if (!scanMode) {
+                            overlayView.clearFace();
+                            statusText.setText("Preparando la alineación de cámara…");
+                        } else {
+                            statusText.setText("Rostro detectado · estabilizando captura…");
+                        }
                     }
                 });
                 return;
@@ -498,7 +548,7 @@ public final class MainActivity extends ComponentActivity {
             int[] required = {
                     70, 63, 105, 66, 107, 55, 65, 52, 53, 46,
                     300, 293, 334, 296, 336, 285, 295, 282, 283, 276,
-                    133, 362, 98, 327, 33, 263, 1
+                    133, 362, 98, 327, 33, 263, 1, 234, 454, 10, 152
             };
             float[] normalizedCoordinates = new float[required.length * 2];
             for (int i = 0; i < required.length; i++) {
@@ -526,35 +576,97 @@ public final class MainActivity extends ComponentActivity {
                         previewCoordinates[i * 2], previewCoordinates[i * 2 + 1]));
             }
 
+            if (!arePreviewAnchorsPlausible(points)) {
+                runOnUiThread(() -> {
+                    if (frameTransform.cameraRequestId != cameraRequestId.get()
+                            || frameTransform.previewTransformVersion != previewTransformVersion.get()) return;
+                    overlayView.clearFace();
+                    if (!scanMode) {
+                        statusText.setText("Alineación facial fuera del marco esperado · guías ocultas por seguridad.");
+                    }
+                });
+                return;
+            }
+
             runOnUiThread(() -> {
                 if (frameTransform.cameraRequestId != cameraRequestId.get()
                         || frameTransform.previewTransformVersion != previewTransformVersion.get()) return;
                 overlayView.setFaceMappedToPreview(points);
-                if (!scanMode) statusText.setText("Rostro detectado · Guías faciales en tiempo real");
+                if (!scanMode) statusText.setText(
+                        "Rostro detectado · referencias preliminares; vello aún no segmentado");
             });
         } finally {
             input.close();
         }
     }
 
+    /**
+     * Rejects an overlay frame when essential facial anchors map outside the
+     * visible preview or the nose/cheek topology is implausible. Scan landmarks
+     * remain available in detector coordinates; only the screen overlay is hidden.
+     */
+    private boolean arePreviewAnchorsPlausible(Map<Integer, PointF> points) {
+        if (points == null || previewView == null
+                || previewView.getWidth() <= 0 || previewView.getHeight() <= 0) return false;
+        int[] critical = {1, 33, 133, 234, 263, 362, 454};
+        float margin = dp(18f);
+        float maxX = previewView.getWidth() + margin;
+        float maxY = previewView.getHeight() + margin;
+        for (int index : critical) {
+            PointF point = points.get(index);
+            if (point == null || !Float.isFinite(point.x) || !Float.isFinite(point.y)
+                    || point.x < -margin || point.y < -margin
+                    || point.x > maxX || point.y > maxY) return false;
+        }
+
+        PointF nose = points.get(1);
+        PointF cheekA = points.get(234);
+        PointF cheekB = points.get(454);
+        float cheekMinX = Math.min(cheekA.x, cheekB.x);
+        float cheekMaxX = Math.max(cheekA.x, cheekB.x);
+        float cheekSpan = cheekMaxX - cheekMinX;
+        if (cheekSpan < dp(35f)) return false;
+        float noseMargin = cheekSpan * 0.18f;
+        if (nose.x < cheekMinX - noseMargin || nose.x > cheekMaxX + noseMargin) return false;
+
+        float eyeMargin = cheekSpan * 0.15f;
+        int[] eyeAnchors = {33, 133, 263, 362};
+        for (int index : eyeAnchors) {
+            float x = points.get(index).x;
+            if (x < cheekMinX - eyeMargin || x > cheekMaxX + eyeMargin) return false;
+        }
+        return true;
+    }
+
     private void beginFacialScan() {
+        mainHandler.removeCallbacks(scanProgressMonitor);
         scanMode = true;
         scanStep = 0;
+        lastAutomaticScanAttemptMs = 0L;
         synchronized (recentLandmarkFrames) { recentLandmarkFrames.clear(); }
         frontalNoseOffset = Double.NaN;
         firstTurnDelta = Double.NaN;
         scanViews = new JSONObject();
+        scanPoseMatrices = new JSONObject();
         latestFaceLandmarks = new ArrayList<>();
-        scanButton.setText("CAPTURAR: ROSTRO FRONTAL");
+        latestFacePoseMatrix = null;
+        scanButton.setText("GUARDAR VISTA FRONTAL · MANUAL");
         detailCaptureButton.setEnabled(false);
-        statusText.setText("Escaneo 1/3 · Usa la cámara trasera y mira de frente.");
+        statusText.setText("Registro multivista 1/3 · cámara trasera. El sistema guardará automáticamente al detectar 5 fotogramas estables. También puedes tocar el botón para intentar guardar la vista.");
         startCamera(CameraSelector.DEFAULT_BACK_CAMERA);
+        mainHandler.postDelayed(scanProgressMonitor, 350L);
     }
 
     private void captureScanView() {
         List<float[]> face = stableLandmarkSnapshot();
         if (face == null || face.size() < 455) {
-            statusText.setText("Estoy analizando el vídeo en vivo. Mantén la cabeza quieta un instante y vuelve a capturar.");
+            statusText.setText("Aún no hay 5 fotogramas estables. Mantén el rostro visible y quieto; todavía no se ha guardado esta vista.");
+            return;
+        }
+
+        float[] poseMatrix = latestFacePoseMatrix;
+        if (!isValidFacialPoseMatrix(poseMatrix)) {
+            statusText.setText("El modelo todavía no entregó una matriz facial 4×4 válida para esta vista. Mantén el rostro visible y vuelve a intentar; la vista no se guardó.");
             return;
         }
 
@@ -601,17 +713,21 @@ public final class MainActivity extends ComponentActivity {
                 xyz.put(point[2]);
                 points.put(xyz);
             }
+            JSONArray poseValues = new JSONArray();
+            for (float value : poseMatrix) poseValues.put(value);
             scanViews.put(names[scanStep], points);
+            scanPoseMatrices.put(names[scanStep], poseValues);
             scanStep++;
             latestFaceLandmarks = new ArrayList<>();
+            latestFacePoseMatrix = null;
             synchronized (recentLandmarkFrames) { recentLandmarkFrames.clear(); }
 
             if (scanStep == 1) {
-                scanButton.setText("CAPTURAR: GIRO A UN LADO");
-                statusText.setText("Vista frontal guardada. Gira la cabeza aproximadamente 45° hacia un lado.");
+                scanButton.setText("GUARDAR GIRO A · MANUAL");
+                statusText.setText("Vista 1/3 registrada. Gira aproximadamente 45° hacia un lado y mantén la posición; la siguiente vista se guardará automáticamente cuando el seguimiento esté estable.");
             } else if (scanStep == 2) {
-                scanButton.setText("CAPTURAR: LADO CONTRARIO");
-                statusText.setText("Primer giro validado. Ahora gira aproximadamente 45° hacia el lado contrario.");
+                scanButton.setText("GUARDAR GIRO B · MANUAL");
+                statusText.setText("Vista 2/3 registrada. Gira hacia el lado contrario y mantén la posición; el sistema comprobará que sea una vista distinta.");
             } else {
                 finishFacialScan();
             }
@@ -633,6 +749,12 @@ public final class MainActivity extends ComponentActivity {
         int pointCount = frames.get(frames.size() - 1).size();
         if (pointCount < 455) return null;
 
+        // Nose yaw alone is not enough: key eye, cheek, brow and face-outline
+        // landmarks must also remain steady across the sampled live frames.
+        if (!LandmarkStability.isStable(frames, SCAN_STABILITY_LANDMARKS, 0.018f)) {
+            return null;
+        }
+
         double meanOffset = 0d;
         for (List<float[]> frame : frames) {
             if (frame.size() != pointCount) return null;
@@ -648,7 +770,7 @@ public final class MainActivity extends ComponentActivity {
             variance += delta * delta;
         }
         double standardDeviation = Math.sqrt(variance / frames.size());
-        if (standardDeviation > 0.025d) return null;
+        if (standardDeviation > 0.035d) return null;
 
         List<float[]> averaged = new ArrayList<>(pointCount);
         for (int pointIndex = 0; pointIndex < pointCount; pointIndex++) {
@@ -689,30 +811,46 @@ public final class MainActivity extends ComponentActivity {
         if (front == null || front.length() <= 454) {
             statusText.setText("Escaneo incompleto. Repite las capturas.");
             scanMode = false;
-            scanButton.setText("ESCANEAR PERFIL");
-            detailCaptureButton.setEnabled(true);
+            mainHandler.removeCallbacks(scanProgressMonitor);
+            scanButton.setText("REGISTRAR VISTAS DEL ROSTRO");
+            detailCaptureButton.setEnabled(false);
             startCamera(CameraSelector.DEFAULT_FRONT_CAMERA);
             return;
         }
         double faceWidth = distance2d(front.getJSONArray(234), front.getJSONArray(454));
         double faceHeight = distance2d(front.getJSONArray(10), front.getJSONArray(152));
+        JSONArray turnB = scanViews.optJSONArray("turnB");
+        double turnBOffsetDelta = Double.NaN;
+        if (turnB != null && turnB.length() > 454) {
+            turnBOffsetDelta = noseOffsetJson(turnB) - frontalNoseOffset;
+        }
         measurements.put("faceWidthNormalized", faceWidth);
         measurements.put("faceHeightNormalized", faceHeight);
         measurements.put("faceHeightWidthRatio", faceWidth > 0d ? faceHeight / faceWidth : 0d);
         measurements.put("frontalNoseOffsetMagnitude", Math.abs(frontalNoseOffset));
         measurements.put("turnAOffsetDeltaMagnitude", Math.abs(firstTurnDelta));
+        measurements.put("turnBOffsetDeltaMagnitude",
+                Double.isFinite(turnBOffsetDelta) ? Math.abs(turnBOffsetDelta) : 0d);
+        measurements.put("turnDirectionsOpposite",
+                Double.isFinite(turnBOffsetDelta) && turnBOffsetDelta * firstTurnDelta < 0d ? 1d : 0d);
+        measurements.put("scanIsMetric3d", 0d);
+        measurements.put("poseMatrixCount", scanPoseMatrices.length());
+        measurements.put("poseMatrixColumnMajor", 1d);
+        measurements.put("poseTransformCanonicalToObserved", 1d);
 
         JSONObject profile = new JSONObject();
         profile.put("views", scanViews);
         profile.put("measurements", measurements);
+        profile.put("poseMatrices", scanPoseMatrices);
         boolean saved = FacialProfileStore.save(this, profile);
         scanMode = false;
-        scanButton.setText("ESCANEAR PERFIL");
+        mainHandler.removeCallbacks(scanProgressMonitor);
+        scanButton.setText("REGISTRAR VISTAS DEL ROSTRO");
         detailCaptureButton.setEnabled(false);
         startCamera(CameraSelector.DEFAULT_FRONT_CAMERA);
         statusText.setText(saved
-                ? "Perfil geométrico guardado en este teléfono. Las imágenes no se almacenaron."
-                : "No se pudo guardar el perfil. Repite el escaneo con el rostro bien iluminado.");
+                ? "Perfil multivista guardado con landmarks 3D estimados y matrices faciales 4×4 por vista. No es una reconstrucción 3D métrica ni una malla fusionada. No se guardaron imágenes ni vídeo."
+                : "No se pudo guardar el perfil multivista. Revisa la iluminación y repite el escaneo.");
     }
 
     private double distance2d(JSONArray first, JSONArray second) throws JSONException {
@@ -720,8 +858,34 @@ public final class MainActivity extends ComponentActivity {
                 first.getDouble(1) - second.getDouble(1));
     }
 
+    /**
+     * MediaPipe returns a 4x4 column-major transform from its canonical face
+     * model to the observed face. It is a pose transform, not a metric scan
+     * or a fused 3D reconstruction.
+     */
+    private boolean isValidFacialPoseMatrix(float[] matrix) {
+        return FacialPoseMatrix.isValid(matrix);
+    }
+
+    private double noseOffsetJson(JSONArray face) throws JSONException {
+        if (face == null || face.length() <= 454) return Double.NaN;
+        JSONArray nose = face.getJSONArray(1);
+        JSONArray leftCheek = face.getJSONArray(234);
+        JSONArray rightCheek = face.getJSONArray(454);
+        double width = Math.abs(rightCheek.getDouble(0) - leftCheek.getDouble(0));
+        if (width < 0.05d) return Double.NaN;
+        double midpoint = (leftCheek.getDouble(0) + rightCheek.getDouble(0)) / 2d;
+        return (nose.getDouble(0) - midpoint) / width;
+    }
+
     private void startCamera(CameraSelector selector) {
         if (screenFlashActive) endScreenFlash();
+        Camera previousCamera = activeCamera;
+        if (previousCamera != null && previousCamera.getCameraInfo().hasFlashUnit()) {
+            // Scanner transitions use startCamera directly, so torch shutdown
+            // belongs here rather than only in the manual camera-switch button.
+            previousCamera.getCameraControl().enableTorch(false);
+        }
         overlayView.clearFace();
         invalidatePreviewOutputTransform();
         frameTransforms.clear();
@@ -826,7 +990,17 @@ public final class MainActivity extends ComponentActivity {
                 imageCapture = null;
                 activeCamera = null;
                 String detail = error.getClass().getSimpleName() + ": " + error.getMessage();
-                runOnUiThread(() -> statusText.setText("No se pudo abrir la cámara: " + detail));
+                runOnUiThread(() -> {
+                    if (requestId != cameraRequestId.get()) return;
+                    if (scanMode) {
+                        scanMode = false;
+                        mainHandler.removeCallbacks(scanProgressMonitor);
+                        scanButton.setText("REGISTRAR VISTAS DEL ROSTRO");
+                        synchronized (recentLandmarkFrames) { recentLandmarkFrames.clear(); }
+                    }
+                    statusText.setText("No se pudo abrir la cámara: " + detail
+                            + ". El registro multivista se detuvo y no guardó esta vista.");
+                });
             }
         }, ContextCompat.getMainExecutor(this));
     }
@@ -835,7 +1009,9 @@ public final class MainActivity extends ComponentActivity {
         if (scanMode) {
             scanMode = false;
             scanStep = 0;
-            scanButton.setText("INICIAR ESCANEO FACIAL");
+            mainHandler.removeCallbacks(scanProgressMonitor);
+            synchronized (recentLandmarkFrames) { recentLandmarkFrames.clear(); }
+            scanButton.setText("INICIAR ESCANEO MULTIVISTA");
             statusText.setText("Escaneo cancelado. Cambiando cámara…");
         }
         if (screenFlashActive) endScreenFlash();
@@ -1078,6 +1254,7 @@ public final class MainActivity extends ComponentActivity {
     protected void onDestroy() {
         if (screenFlashActive) endScreenFlash();
         if (cameraProvider != null) cameraProvider.unbindAll();
+        mainHandler.removeCallbacks(scanProgressMonitor);
         frameTransforms.clear();
         if (faceLandmarker != null) faceLandmarker.close();
         Bitmap capture = lastBrowCapture;

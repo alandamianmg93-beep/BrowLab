@@ -14,9 +14,12 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * Live eyebrow contour overlay. FaceMesh supplies anatomical contour landmarks;
- * the user can fine-adjust them and paired points move symmetrically around the
- * measured inner-eye axis. This is a geometric guide, not hair segmentation.
+ * Live preliminary facial-reference overlay.
+ *
+ * Face Landmarker brow-area points are not individual hair or brow-region
+ * segmentation. The overlay therefore labels and draws them only as approximate
+ * facial landmarks. Anatomical rays are shown only when a nearby, geometrically
+ * plausible point can be found; no replacement brow shape is fabricated here.
  */
 public final class BrowOverlayView extends View {
     private static final int[] BROW_A = {70, 63, 105, 66, 107, 55, 65, 52, 53, 46};
@@ -146,65 +149,75 @@ public final class BrowOverlayView extends View {
 
     private void drawBrow(Canvas canvas, int[] indices, int alaIndex, int innerEyeIndex, int outerEyeIndex) {
         PointF[] points = new PointF[indices.length];
-        for (int i=0;i<indices.length;i++) {
-            PointF p = landmarks.get(indices[i]);
-            if (p == null) return;
-            points[i] = p;
+        float[] xs = new float[indices.length];
+        float[] ys = new float[indices.length];
+        for (int i = 0; i < indices.length; i++) {
+            PointF point = landmarks.get(indices[i]);
+            if (point == null || !Float.isFinite(point.x) || !Float.isFinite(point.y)) return;
+            points[i] = point;
+            xs[i] = point.x;
+            ys[i] = point.y;
         }
+
+        PointF inner = landmarks.get(innerEyeIndex);
+        PointF outer = landmarks.get(outerEyeIndex);
+        if (inner == null || outer == null) return;
+        float eyeCenterY = (inner.y + outer.y) * 0.5f;
+
+        // Suppress a brow curve when its points are displaced from their own eye.
+        // This prevents a broken transform from drawing a convincing-looking curve
+        // on a cheek, forehead edge, or unrelated part of the preview.
+        if (!BrowGeometry.isBrowWithinEyeEnvelope(
+                xs, ys, inner.x, outer.x, eyeCenterY,
+                0.55f, 1.65f, 0.35f)) return;
+
         Path contour = smooth(points);
         if (showContours) {
             canvas.drawPath(contour, glowPaint);
             canvas.drawPath(contour, linePaint);
-            drawVisagismLines(canvas, points, alaIndex, innerEyeIndex, outerEyeIndex);
+            drawVisagismLines(canvas, points, xs, ys, alaIndex, innerEyeIndex, outerEyeIndex);
         }
         if (showPoints) {
-            for (int i=0;i<points.length;i++) {
-                PointF p=points[i];
-                float radius=dp((i==0 || i==4 || i==9) ? 4.4f : 2.8f);
-                canvas.drawCircle(p.x,p.y,radius+dp(1.2f),pointBorder);
-                canvas.drawCircle(p.x,p.y,radius,pointPaint);
+            for (int i = 0; i < points.length; i++) {
+                PointF point = points[i];
+                float radius = dp((i == 0 || i == 4 || i == 9) ? 4.4f : 2.8f);
+                canvas.drawCircle(point.x, point.y, radius + dp(1.2f), pointBorder);
+                canvas.drawCircle(point.x, point.y, radius, pointPaint);
             }
         }
     }
 
-    private void drawVisagismLines(Canvas canvas, PointF[] brow, int alaIndex,
-                                    int innerEyeIndex, int outerEyeIndex) {
+    private void drawVisagismLines(Canvas canvas, PointF[] brow, float[] xs, float[] ys,
+                                    int alaIndex, int innerEyeIndex, int outerEyeIndex) {
         PointF ala = landmarks.get(alaIndex);
         PointF inner = landmarks.get(innerEyeIndex);
         PointF outer = landmarks.get(outerEyeIndex);
-        if (ala == null || inner == null || outer == null || brow.length < 10) return;
-        // Classical brow mapping references: nasal wing -> inner canthus (start)
-        // and nasal wing -> outer canthus (tail). The arch is the upper contour apex.
-        PointF start = closestToGuide(brow, ala, inner);
-        PointF tail = closestToGuide(brow, ala, outer);
-        PointF arch = brow[0];
-        for (PointF candidate : brow) if (candidate.y < arch.y) arch = candidate;
-        canvas.drawLine(ala.x, ala.y, start.x, start.y, visagismPaint);
-        canvas.drawLine(ala.x, ala.y, tail.x, tail.y, visagismPaint);
-        Path designedBrow = new Path();
-        designedBrow.moveTo(start.x, start.y);
-        designedBrow.quadTo(arch.x, arch.y,
-                (arch.x + tail.x) * 0.5f, (arch.y + tail.y) * 0.5f);
-        designedBrow.quadTo(tail.x, tail.y, tail.x, tail.y);
-        canvas.drawPath(designedBrow, visagismPaint);
-        if (showPoints) {
-            canvas.drawCircle(start.x, start.y, dp(4.5f), anchorPaint);
-            canvas.drawCircle(arch.x, arch.y, dp(4.5f), anchorPaint);
-            canvas.drawCircle(tail.x, tail.y, dp(4.5f), anchorPaint);
-        }
-    }
+        if (ala == null || inner == null || outer == null || brow.length < 5) return;
 
-    private PointF closestToGuide(PointF[] contour, PointF a, PointF b) {
-        float vx = b.x - a.x, vy = b.y - a.y;
-        float length = (float) Math.hypot(vx, vy);
-        if (length < 1f) return contour[0];
-        PointF best = contour[0];
-        float bestDistance = Float.MAX_VALUE;
-        for (PointF p : contour) {
-            float distance = Math.abs(vy * p.x - vx * p.y + b.x * a.y - b.y * a.x) / length;
-            if (distance < bestDistance) { bestDistance = distance; best = p; }
+        // The ray extends through each eye corner. Only a nearby brow landmark
+        // on the forward ray is accepted; distant points are not silently chosen.
+        int startIndex = BrowGeometry.nearestIndexOnExtendedGuide(
+                xs, ys, ala.x, ala.y, inner.x, inner.y, 2.6f, dp(28f));
+        int tailIndex = BrowGeometry.nearestIndexOnExtendedGuide(
+                xs, ys, ala.x, ala.y, outer.x, outer.y, 2.6f, dp(28f));
+        int archIndex = BrowGeometry.highestInteriorIndex(ys, 1, ys.length - 1);
+
+        if (startIndex >= 0) {
+            PointF start = brow[startIndex];
+            canvas.drawLine(ala.x, ala.y, start.x, start.y, visagismPaint);
+            if (showPoints) canvas.drawCircle(start.x, start.y, dp(4.5f), anchorPaint);
         }
-        return best;
+        if (tailIndex >= 0) {
+            PointF tail = brow[tailIndex];
+            canvas.drawLine(ala.x, ala.y, tail.x, tail.y, visagismPaint);
+            if (showPoints) canvas.drawCircle(tail.x, tail.y, dp(4.5f), anchorPaint);
+        }
+        if (showPoints && archIndex >= 0) {
+            PointF arch = brow[archIndex];
+            canvas.drawCircle(arch.x, arch.y, dp(4.5f), anchorPaint);
+        }
+        // Intentionally no synthetic "recommended brow" curve is drawn from
+        // these landmarks. A real proposal requires a validated brow segmentation.
     }
 
     private void drawMidline(Canvas canvas) {
