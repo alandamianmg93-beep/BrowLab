@@ -58,9 +58,11 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         final float faceHeight;
         final float eyeDistance;
         final Bitmap previewBitmap;
+        final FacialAnatomyAnalyzer.Result anatomy;
 
         ViewResult(String key, int landmarkCount, JSONArray points, JSONArray pose,
-                   float faceWidth, float faceHeight, float eyeDistance, Bitmap previewBitmap) {
+                   float faceWidth, float faceHeight, float eyeDistance, Bitmap previewBitmap,
+                   FacialAnatomyAnalyzer.Result anatomy) {
             this.key = key;
             this.landmarkCount = landmarkCount;
             this.points = points;
@@ -69,6 +71,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
             this.faceHeight = faceHeight;
             this.eyeDistance = eyeDistance;
             this.previewBitmap = previewBitmap;
+            this.anatomy = anatomy;
         }
     }
 
@@ -161,9 +164,14 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                                 + " está incompleta. Repite únicamente esa vista.");
                     }
                     JSONArray points = new JSONArray();
+                    float[][] coordinateArray = new float[face.size()][3];
                     float minX = Float.MAX_VALUE, maxX = -Float.MAX_VALUE;
                     float minY = Float.MAX_VALUE, maxY = -Float.MAX_VALUE;
-                    for (NormalizedLandmark point : face) {
+                    for (int landmarkIndex = 0; landmarkIndex < face.size(); landmarkIndex++) {
+                        NormalizedLandmark point = face.get(landmarkIndex);
+                        coordinateArray[landmarkIndex][0] = point.x();
+                        coordinateArray[landmarkIndex][1] = point.y();
+                        coordinateArray[landmarkIndex][2] = point.z();
                         points.put(new JSONArray().put(point.x()).put(point.y()).put(point.z()));
                         minX = Math.min(minX, point.x());
                         maxX = Math.max(maxX, point.x());
@@ -180,8 +188,11 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                     for (float value : matrices.get(0)) pose.put(value);
 
                     float eyeDistance = distance(face.get(133), face.get(362));
+                    FacialAnatomyAnalyzer.Result anatomy = "front".equals(keys[i])
+                            ? FacialAnatomyAnalyzer.analyze(coordinateArray) : null;
                     results.add(new ViewResult(keys[i], face.size(), points, pose,
-                            Math.max(0f, maxX - minX), Math.max(0f, maxY - minY), eyeDistance, bitmap));
+                            Math.max(0f, maxX - minX), Math.max(0f, maxY - minY), eyeDistance,
+                            bitmap, anatomy));
                 } finally {
                     // Retain the analysed pixels for the result overlay; release them in onDestroy.
                 }
@@ -224,6 +235,19 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         measurements.put("faceHeightNormalized", front.faceHeight);
         measurements.put("eyeDistanceNormalized", front.eyeDistance);
         measurements.put("frontLandmarkCount", front.landmarkCount);
+        measurements.put("unit", "relative_image_ratios_not_physical_measurements");
+        if (front.anatomy != null && front.anatomy.isValid()) {
+            JSONObject ratios = new JSONObject();
+            for (java.util.Map.Entry<String, Float> entry : front.anatomy.getRatios().entrySet()) {
+                ratios.put(entry.getKey(), entry.getValue());
+            }
+            measurements.put("relativeAnatomyRatios", ratios);
+            measurements.put("facialAsymmetryIndex", front.anatomy.getAsymmetryIndex());
+            measurements.put("facialAsymmetryIndexType", "mean_normalized_pair_distance_difference");
+            measurements.put("anatomyStatus", "estimated_from_frontal_image");
+        } else {
+            measurements.put("anatomyStatus", "insufficient_or_invalid_geometry");
+        }
         JSONObject profile = new JSONObject();
         profile.put("views", views);
         profile.put("measurements", measurements);
