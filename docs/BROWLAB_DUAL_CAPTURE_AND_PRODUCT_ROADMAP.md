@@ -7,6 +7,33 @@
 
 Este documento convierte las decisiones recientes de producto en requisitos verificables. No declara que las funciones descritas ya existan en el APK.
 
+## Enmienda de producto — flujo principal por fotografías y vídeo
+
+**Decisión confirmada:** 2026-12-27. Esta decisión tiene prioridad sobre el selector de dos métodos descrito en la versión inicial.
+
+Al abrir BrowLab, la primera pantalla ofrecerá exactamente tres entradas:
+
+1. **Tomar fotografías:** abrir la aplicación de cámara del teléfono mediante captura de imagen a resolución completa. Guiar y guardar tres tomas independientes: frontal, lado izquierdo y lado derecho. Al volver a BrowLab, importar las imágenes a la sesión sin exigir que el usuario encuadre dentro de una interfaz de cámara propia.
+2. **Importar fotografías:** permitir seleccionar desde la galería tres imágenes existentes y asignarlas a frontal, izquierda y derecha. Se podrá reemplazar cualquier vista individual sin perder las otras dos.
+3. **Importar vídeo:** seleccionar un vídeo existente desde el selector del sistema. BrowLab analizará fotogramas, propondrá las mejores tomas para frontal/izquierda/derecha y permitirá confirmar o repetir únicamente la vista insuficiente.
+
+El análisis por imágenes será el flujo principal. La importación de vídeo será alternativa. La cámara en vivo y la captura inteligente anterior quedan como herramientas secundarias/de diagnóstico, no como requisito para comenzar un análisis.
+
+### Reglas del nuevo flujo
+
+- No bloquear la aplicación a horizontal; admitir orientación vertical y horizontal.
+- No colocar paneles de controles sobre las imágenes de captura o sobre el rostro durante su revisión.
+- Mostrar las tres vistas como espacios claramente identificados y su estado: pendiente, cargada, calidad insuficiente o aceptada.
+- Validar resolución, enfoque/nitidez, iluminación, rostro completo, pose y visibilidad de ambas cejas antes de analizar.
+- Dar instrucciones concretas para cada vista y explicar por qué una imagen no es válida.
+- Permitir recapturar o sustituir una sola vista; conservar las vistas aceptadas.
+- Mantener los archivos originales sin alteración. Las correcciones, recortes, landmarks y diseños se guardan como derivados no destructivos.
+- Para cámara externa, usar URI de archivo de resolución completa con FileProvider/contrato de captura; no depender de miniaturas de baja resolución.
+- Para selección, usar Android Photo Picker/SAF con acceso mínimo y temporal a los elementos elegidos.
+- Para vídeo, no solicitar micrófono ni subir el vídeo a servicios remotos. Extraer fotogramas localmente, limitar memoria y no conservar una copia permanente del vídeo salvo acción explícita del usuario.
+- El análisis posterior de las tres vistas debe usar el mismo contrato versionado de sesión, observaciones, calidad y resultados.
+- Si una vista no existe o no supera calidad mínima, no inventar una reconstrucción ni producir un diseño final como si estuviera completo.
+
 ## 1. Decisiones confirmadas
 
 - BrowLab conservará **dos métodos alternativos de escaneo**: captura inteligente por fotogramas y grabación guiada de vídeo.
@@ -18,12 +45,9 @@ Este documento convierte las decisiones recientes de producto en requisitos veri
 
 ## 2. Experiencia de captura
 
-### 2.1 Selector de método
+### 2.1 Selector inicial
 
-Antes de iniciar el escaneo, ofrecer dos tarjetas con explicación breve:
-
-1. **Captura por fotogramas:** registra frontal, perfil izquierdo y perfil derecho cuando la pose y estabilidad cumplen los umbrales.
-2. **Escaneo por vídeo:** guía una grabación continua por tres segmentos (frontal, giro izquierdo y giro derecho), analizando fotogramas en tiempo real y eligiendo automáticamente los mejores.
+La pantalla de inicio presenta tres opciones: **Tomar fotografías**, **Importar fotografías** e **Importar vídeo**. La captura inteligente en vivo y el vídeo guiado con cámara integrada quedan como herramientas secundarias, no como las opciones principales.
 
 Ambos métodos muestran cámara activa, estado de rostro detectado, pose solicitada, calidad y progreso. No usar animaciones de progreso que avancen sin evidencia de captura válida.
 
