@@ -4,7 +4,7 @@
 **Fecha de corte:** 27 de diciembre de 2026  
 **Estado:** requisitos de producto consolidados; desarrollo y validación pendientes por fases.  
 **Rama de documentación:** `docs/browlab-master-product-spec`  
-**Base técnica revisada:** `feature/photo-video-intake`, commit `07c14142c5a196ffa9bc394b33a04a7275b006b3`.  
+**Base técnica revisada:** `feature/photo-video-intake`, commit `045763391e9efc04b3eb89a633fa1bab77f01d94`.  
 **Base estable revisada:** `main`, commit `9bf22f7c4b53c4bcea6753a2a6ba4f730e279535`.
 
 > Este documento registra lo que se acordó construir. No declara que las capacidades futuras ya estén implementadas, ni que una prueba de CI sustituya las pruebas físicas en el REDMAGIC 9S Pro.
@@ -302,6 +302,8 @@ Límites declarados en la propia PR:
 - las pruebas instrumentadas/físicas siguen pendientes;
 - no existe todavía seguimiento 3D adherido a una superficie facial fusionada.
 La PR #14 cerrada integró su cambio en la rama de captura de la PR #13; eso no significa que se haya integrado en `main`.
+
+**Instrumentación añadida en el corte 27-12-2026:** la validación de alineación ahora informa qué condición concreta rechaza el fotograma y registra bajo `BrowLabAlignment` los datos de cámara, dimensiones, rotación, recorte, anclas y matriz de CameraX. Esta instrumentación conserva el ocultamiento de guías y **no es una corrección del mapeo**. La prueba física sigue pendiente. Procedimiento: `docs/ALIGNMENT_DIAGNOSTICS_ES.md`.
 
 ### 16.3 No declarar implementado todavía
 
