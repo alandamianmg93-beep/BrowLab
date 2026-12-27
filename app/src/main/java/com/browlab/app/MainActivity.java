@@ -3,7 +3,12 @@ package com.browlab.app;
 import android.Manifest;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
+import android.graphics.RectF;
 import android.graphics.PointF;
 import android.util.Rational;
 import android.graphics.Matrix;
@@ -443,8 +448,46 @@ public final class MainActivity extends ComponentActivity {
         toggleParams.setMargins(0, 0, 0, dp(10));
         root.addView(controlsToggleButton, toggleParams);
 
-        screenFlashView = new View(this);
-        screenFlashView.setBackgroundColor(Color.WHITE);
+        // Front-screen fill light: the bright perimeter illuminates the face while
+        // a transparent horizontal oval keeps the eyebrows and eyes visible to the camera.
+        screenFlashView = new View(this) {
+            private final Paint cutoutPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Paint edgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+            @Override protected void onDraw(Canvas canvas) {
+                super.onDraw(canvas);
+                float width = getWidth();
+                float height = getHeight();
+                if (width <= 0f || height <= 0f) return;
+
+                canvas.saveLayer(0f, 0f, width, height, null);
+                canvas.drawColor(0xFFFFF8EE);
+
+                float ovalWidth = width * 0.90f;
+                float ovalHeight = height * 0.27f;
+                float centerX = width * 0.5f;
+                float centerY = height * 0.405f;
+                RectF viewingWindow = new RectF(
+                        centerX - ovalWidth * 0.5f,
+                        centerY - ovalHeight * 0.5f,
+                        centerX + ovalWidth * 0.5f,
+                        centerY + ovalHeight * 0.5f);
+
+                cutoutPaint.setStyle(Paint.Style.FILL);
+                cutoutPaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.CLEAR));
+                canvas.drawOval(viewingWindow, cutoutPaint);
+                cutoutPaint.setXfermode(null);
+
+                // A subtle boundary makes the clear viewing window easy to identify
+                // without placing an opaque layer over the eyes or eyebrow area.
+                edgePaint.setStyle(Paint.Style.STROKE);
+                edgePaint.setStrokeWidth(dp(2f));
+                edgePaint.setColor(0x66FFFFFF);
+                canvas.drawOval(viewingWindow, edgePaint);
+                canvas.restore();
+            }
+        };
+        screenFlashView.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
         screenFlashView.setVisibility(View.GONE);
         screenFlashView.setClickable(true);
         screenFlashView.setOnClickListener(v -> endScreenFlash());
@@ -1042,8 +1085,8 @@ public final class MainActivity extends ComponentActivity {
                 endScreenFlash();
             } else {
                 beginScreenFlash();
-                flashButton.setText("FLASH FRONTAL: ACTIVO · TOCA LA PANTALLA PARA APAGAR");
-                statusText.setText("Iluminación frontal de pantalla activada.");
+                flashButton.setText("LUZ FRONTAL: ÓVALO ACTIVO · TOCA PARA APAGAR");
+                statusText.setText("Luz frontal periférica activada · óvalo central despejado para ver cejas y ojos.");
             }
             return;
         }
@@ -1073,8 +1116,8 @@ public final class MainActivity extends ComponentActivity {
     }
 
     /**
-     * Captures a high-resolution front-camera frame with a brief full-screen white flash.
-     * The resulting bitmap stays in memory only; it is never written to disk or uploaded.
+     * Activates a front-screen fill light with a transparent oval over the brow/eye area.
+     * The camera preview remains visible through the oval; this does not capture or save a photo.
      */
     private void beginScreenFlash() {
         WindowManager.LayoutParams attributes = getWindow().getAttributes();
