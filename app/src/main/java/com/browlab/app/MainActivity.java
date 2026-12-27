@@ -131,7 +131,7 @@ public final class MainActivity extends ComponentActivity {
                 previewOutputTransform = previewView.getOutputTransform();
             } else {
                 previewOutputTransform = null;
-                overlayView.clearFace();
+                if (overlayView != null) overlayView.clearFace();
             }
         });
         previewView.addOnLayoutChangeListener((view, left, top, right, bottom,
