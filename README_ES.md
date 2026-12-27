@@ -14,7 +14,7 @@ BrowLab es un proyecto Android de cámara-espejo y análisis facial local. Esta 
 - Referencias nasales y oculares preliminares; se ocultan cuando los puntos quedan fuera de la región geométrica esperada.
 - Flash LED trasero y simulación de flash frontal mediante brillo de pantalla.
 - Captura de detalle frontal en memoria cuando la combinación CameraX del dispositivo la admite.
-- Perfil local privado con landmarks y medidas normalizadas.
+- Perfil local privado con landmarks 3D estimados, medidas normalizadas y una matriz facial 4×4 de pose por vista.
 - Escaneo multivista preliminar mediante tres capturas estabilizadas: frontal y dos giros contrarios. El sistema intenta registrar cada vista automáticamente después de verificar estabilidad temporal; también permite un intento manual.
 - Pruebas unitarias de coordenadas, geometría de guías y estabilidad temporal.
 - CI de Android con pruebas unitarias, construcción debug, verificación de firma y metadatos del APK.
@@ -24,7 +24,7 @@ BrowLab es un proyecto Android de cámara-espejo y análisis facial local. Esta 
 - Los landmarks de Face Landmarker **no segmentan la región real de la ceja ni detectan pelos individuales**. Las líneas actuales son referencias faciales aproximadas, no límites de crecimiento del vello.
 - No están implementados aún los seis puntos anatómicos superiores/inferiores por ceja ni los puntos intermedios adaptativos.
 - Las proporciones son 2D normalizadas. No son medidas físicas en milímetros ni ángulos calibrados.
-- El escaneo guarda tres conjuntos de landmarks promediados. **No graba ni conserva vídeo y no genera una reconstrucción facial 3D**.
+- El escaneo guarda tres conjuntos promediados de landmarks y las matrices 4×4 de pose que MediaPipe calcula para cada vista. **No graba ni conserva vídeo, no fusiona las vistas en una malla y no genera un modelo 3D métrico**.
 - No están implementados todavía el motor de propuestas automáticas, las simulaciones realista/artística, el análisis individual del vello, el historial completo ni el modo profesional.
 - Las propuestas de segmentación de cejas requieren un conjunto de datos y pesos con licencia adecuada para el uso personal y profesional de BrowLab. Consulta [BROW_VISION_MODEL_RESEARCH.md](docs/BROW_VISION_MODEL_RESEARCH.md).
 
@@ -34,7 +34,7 @@ No uses las guías actuales como instrucciones de depilación. Cuando la geometr
 
 El flujo usa la cámara trasera en vivo. Solicita una vista frontal, un giro hacia un lado y otro hacia el lado contrario. Cada vista se registra cuando hay suficientes fotogramas y las referencias faciales seleccionadas muestran baja variación temporal. Si no hay estabilidad, el estado de la aplicación lo indica y no guarda esa vista.
 
-El perfil contiene landmarks normalizados y proporciones básicas. La comprobación de orientación utiliza el desplazamiento de la nariz respecto a las mejillas como indicador 2D aproximado. No proporciona ángulos calibrados ni una malla 3D. El escaneo no conserva fotos ni vídeos.
+El perfil contiene landmarks normalizados, proporciones básicas y matrices faciales 4×4 de transformación del modelo canónico de MediaPipe al rostro observado, en formato column-major. La comprobación de orientación todavía utiliza el desplazamiento de la nariz respecto a las mejillas como indicador 2D aproximado. Las matrices ayudan a describir la pose por vista, pero no proporcionan escala métrica, correspondencias calibradas ni una malla 3D fusionada. El escaneo no conserva fotos ni vídeos.
 
 ## Tecnología
 
