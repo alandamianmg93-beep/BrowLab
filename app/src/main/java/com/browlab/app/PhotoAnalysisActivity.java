@@ -59,10 +59,12 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         final float eyeDistance;
         final Bitmap previewBitmap;
         final FacialAnatomyAnalyzer.Result anatomy;
+        final ImageQualityAssessor.Metrics imageQuality;
 
         ViewResult(String key, int landmarkCount, JSONArray points, JSONArray pose,
                    float faceWidth, float faceHeight, float eyeDistance, Bitmap previewBitmap,
-                   FacialAnatomyAnalyzer.Result anatomy) {
+                   FacialAnatomyAnalyzer.Result anatomy,
+                   ImageQualityAssessor.Metrics imageQuality) {
             this.key = key;
             this.landmarkCount = landmarkCount;
             this.points = points;
@@ -72,6 +74,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
             this.eyeDistance = eyeDistance;
             this.previewBitmap = previewBitmap;
             this.anatomy = anatomy;
+            this.imageQuality = imageQuality;
         }
     }
 
@@ -145,6 +148,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                 if (bitmap == null) throw new IllegalStateException(
                         "No se pudo abrir la fotografía de " + labels[i] + ".");
                 ownedPreviewBitmaps.add(bitmap);
+                ImageQualityAssessor.Metrics imageQuality = assessImageQuality(bitmap);
                 try {
                     MPImage mpImage = new BitmapImageBuilder(bitmap).build();
                     FaceLandmarkerResult result;
@@ -192,7 +196,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                             ? FacialAnatomyAnalyzer.analyze(coordinateArray) : null;
                     results.add(new ViewResult(keys[i], face.size(), points, pose,
                             Math.max(0f, maxX - minX), Math.max(0f, maxY - minY), eyeDistance,
-                            bitmap, anatomy));
+                            bitmap, anatomy, imageQuality));
                 } finally {
                     // Retain the analysed pixels for the result overlay; release them in onDestroy.
                 }
@@ -235,24 +239,45 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         measurements.put("faceHeightNormalized", front.faceHeight);
         measurements.put("eyeDistanceNormalized", front.eyeDistance);
         measurements.put("frontLandmarkCount", front.landmarkCount);
-        measurements.put("unit", "relative_image_ratios_not_physical_measurements");
+        // Profile measurements are numeric-only; explanatory units stay in the UI/docs.
         if (front.anatomy != null && front.anatomy.isValid()) {
-            JSONObject ratios = new JSONObject();
             for (java.util.Map.Entry<String, Float> entry : front.anatomy.getRatios().entrySet()) {
-                ratios.put(entry.getKey(), entry.getValue());
+                measurements.put("anatomy_" + entry.getKey(), entry.getValue());
             }
-            measurements.put("relativeAnatomyRatios", ratios);
             measurements.put("facialAsymmetryIndex", front.anatomy.getAsymmetryIndex());
-            measurements.put("facialAsymmetryIndexType", "mean_normalized_pair_distance_difference");
-            measurements.put("anatomyStatus", "estimated_from_frontal_image");
-        } else {
-            measurements.put("anatomyStatus", "insufficient_or_invalid_geometry");
+        }
+        for (ViewResult result : results) {
+            String prefix = "quality_" + result.key + "_";
+            measurements.put(prefix + "meanLuminance", result.imageQuality.meanLuminance);
+            measurements.put(prefix + "luminanceStdDev", result.imageQuality.luminanceStdDev);
+            measurements.put(prefix + "clippedPixelFraction", result.imageQuality.clippedPixelFraction);
+            measurements.put(prefix + "laplacianVariance", result.imageQuality.laplacianVariance);
+            measurements.put(prefix + "sourceWidthPx", result.imageQuality.sourceWidth);
+            measurements.put(prefix + "sourceHeightPx", result.imageQuality.sourceHeight);
         }
         JSONObject profile = new JSONObject();
         profile.put("views", views);
         profile.put("measurements", measurements);
         profile.put("poseMatrices", poses);
         return profile;
+    }
+
+    /** Samples the full bitmap into a small grid; image indicators remain advisory. */
+    private ImageQualityAssessor.Metrics assessImageQuality(Bitmap bitmap) {
+        int sampleWidth = Math.min(160, bitmap.getWidth());
+        int sampleHeight = Math.min(160, bitmap.getHeight());
+        int[] pixels = new int[sampleWidth * sampleHeight];
+        for (int y = 0; y < sampleHeight; y++) {
+            int sourceY = Math.min(bitmap.getHeight() - 1,
+                    Math.round(y * (bitmap.getHeight() - 1f) / Math.max(1, sampleHeight - 1)));
+            for (int x = 0; x < sampleWidth; x++) {
+                int sourceX = Math.min(bitmap.getWidth() - 1,
+                        Math.round(x * (bitmap.getWidth() - 1f) / Math.max(1, sampleWidth - 1)));
+                pixels[y * sampleWidth + x] = bitmap.getPixel(sourceX, sourceY);
+            }
+        }
+        return ImageQualityAssessor.analyze(bitmap.getWidth(), bitmap.getHeight(),
+                sampleWidth, sampleHeight, pixels);
     }
 
     private float distance(NormalizedLandmark a, NormalizedLandmark b) {
@@ -281,7 +306,17 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                     + "\nAltura facial normalizada: "
                     + String.format(java.util.Locale.US, "%.3f", result.faceHeight)
                     + "\nDistancia ocular normalizada: "
-                    + String.format(java.util.Locale.US, "%.3f", result.eyeDistance),
+                    + String.format(java.util.Locale.US, "%.3f", result.eyeDistance)
+                    + "\nCobertura facial aproximada: "
+                    + String.format(java.util.Locale.US, "%.1f%% × %.1f%%",
+                            result.faceWidth * 100f, result.faceHeight * 100f)
+                    + "\nIndicadores visuales orientativos: brillo "
+                    + String.format(java.util.Locale.US, "%.1f/255", result.imageQuality.meanLuminance)
+                    + " · contraste "
+                    + String.format(java.util.Locale.US, "%.1f", result.imageQuality.luminanceStdDev)
+                    + " · detalle "
+                    + String.format(java.util.Locale.US, "%.1f", result.imageQuality.laplacianVariance)
+                    + "\n" + result.imageQuality.summary(),
                     13, 0xFFE1EDF4, false);
             item.setPadding(dp(14), dp(14), dp(14), dp(14));
             item.setBackgroundColor(0xFF111D29);
