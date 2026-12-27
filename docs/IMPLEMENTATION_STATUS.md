@@ -19,8 +19,10 @@ Este documento separa el código presente de las funciones deseadas. No se consi
 - Captura de detalle frontal en memoria cuando la combinación CameraX admite ImageCapture.
 - Flash LED trasero y simulación frontal mediante pantalla.
 - Perfil local privado basado en landmarks y medidas normalizadas.
+- Escaneo multivista: matriz facial 4×4 de MediaPipe por cada vista, además de los landmarks 3D estimados; las matrices están validadas antes de guardarse.
 - Escaneo multivista preliminar con tres capturas estabilizadas: frontal y dos giros. El registro automático exige cinco o más fotogramas y estabilidad temporal de referencias de ojos, mejillas, cejas y contorno; también permite un intento manual.
 - Pruebas unitarias de geometría de guías y estabilidad temporal.
+- Perfil de esquema 2 que valida tres matrices faciales 4×4; los perfiles heredados de esquema 1 siguen siendo legibles.
 - CI con pruebas unitarias, ensamblado debug, verificación de firma del APK y metadatos de compilación. La última verificación completa exitosa corresponde al commit `45d575d5b76d885e84e6ffb7264cc6985fec9aa7`; los commits posteriores están en una nueva ejecución CI.
 - La compilación inspeccionada registró `signing_mode=ephemeral`; todavía no se han configurado secretos para una firma persistente, así que no se garantiza la actualización sobre APK anteriores.
 
@@ -29,7 +31,7 @@ Este documento separa el código presente de las funciones deseadas. No se consi
 - Las líneas de ceja proceden de landmarks faciales de Face Landmarker. **No son máscaras de vello ni límites reales de folículos**.
 - Los puntos de inicio, arco y cola son referencias geométricas preliminares; no equivalen todavía a los seis anclajes anatómicos superiores e inferiores definidos para cada ceja.
 - Las medidas faciales son proporciones 2D normalizadas y una señal aproximada de giro. No se expresan en milímetros ni grados calibrados.
-- El escaneo guarda tres conjuntos promediados de landmarks. No almacena vídeo ni imágenes y no reconstruye una malla facial 3D.
+- El escaneo guarda tres conjuntos promediados de landmarks y una matriz de pose facial 4×4 por vista (transformación del modelo canónico de MediaPipe al rostro observado, en orden column-major). No almacena vídeo ni imágenes, no fusiona las vistas en una malla y no produce medidas métricas.
 - La separación entre observación y edición existe parcialmente en el overlay, pero todavía falta el modelo de datos independiente de observación, propuesta y diseño aprobado.
 
 ## No implementado todavía
@@ -43,7 +45,7 @@ Este documento separa el código presente de las funciones deseadas. No se consi
 - Comparador de estilos, mapa de intervención y zona de protección.
 - Historial versionado, deshacer/rehacer y restauración completa de diseños.
 - Modo profesional con clientes, fichas, anotaciones, exportación e historial.
-- Reconstrucción 3D calibrada, seguimiento 3D y registro multivista con correspondencias geométricas.
+- Reconstrucción 3D fusionada/calibrada, seguimiento espacial métrico y correspondencias geométricas entre vistas.
 - Servicio de IA remoto seguro. No existe conexión directa de la aplicación a esta conversación de ChatGPT.
 
 ## Criterios para declarar una fase terminada
