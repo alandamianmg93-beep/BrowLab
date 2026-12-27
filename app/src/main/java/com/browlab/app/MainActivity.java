@@ -84,6 +84,7 @@ public final class MainActivity extends ComponentActivity {
     private boolean detailCaptureInProgress = false;
     private float previousScreenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
     private boolean screenFlashActive = false;
+    private boolean frontCameraActive = true;
     private volatile int frameWidth = 640;
     private volatile int frameHeight = 480;
     private volatile int frameRawWidth = 640;
@@ -210,7 +211,7 @@ public final class MainActivity extends ComponentActivity {
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(42));
         flashParams.topMargin = dp(6);
         controls.addView(flashButton, flashParams);
-        flashButton.setOnClickListener(v -> toggleRearTorch());
+        flashButton.setOnClickListener(v -> toggleFlashMode());
 
         scanButton.setOnClickListener(v -> {
             if (!scanMode) {
@@ -275,7 +276,8 @@ public final class MainActivity extends ComponentActivity {
         screenFlashView = new View(this);
         screenFlashView.setBackgroundColor(Color.WHITE);
         endScreenFlash();
-        screenFlashView.setClickable(false);
+        screenFlashView.setClickable(true);
+        screenFlashView.setOnClickListener(v -> endScreenFlash());
         root.addView(screenFlashView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(root);
@@ -571,6 +573,7 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void startCamera(CameraSelector selector) {
+        if (screenFlashActive) endScreenFlash();
         final long requestId = cameraRequestId.incrementAndGet();
         statusText.setText(selector == CameraSelector.DEFAULT_BACK_CAMERA
                 ? "Preparando cámara trasera…" : "Preparando cámara frontal…");
@@ -641,6 +644,7 @@ public final class MainActivity extends ComponentActivity {
                 }
 
                 final Camera boundCamera = activeCamera;
+                frontCameraActive = selector == CameraSelector.DEFAULT_FRONT_CAMERA;
                 runOnUiThread(() -> {
                     if (requestId != cameraRequestId.get()) return;
                     if (selector == CameraSelector.DEFAULT_BACK_CAMERA
@@ -649,8 +653,10 @@ public final class MainActivity extends ComponentActivity {
                         flashButton.setText("FLASH LED TRASERO: APAGADO");
                         flashButton.setEnabled(true);
                     } else if (selector == CameraSelector.DEFAULT_FRONT_CAMERA) {
-                        flashButton.setText("FLASH FRONTAL: PANTALLA");
-                        flashButton.setEnabled(false);
+                        flashButton.setText(screenFlashActive
+                                ? "FLASH FRONTAL: ACTIVO · TOCA PARA APAGAR"
+                                : "FLASH FRONTAL: PANTALLA");
+                        flashButton.setEnabled(true);
                     } else {
                         flashButton.setText("FLASH NO DISPONIBLE");
                         flashButton.setEnabled(false);
@@ -670,6 +676,20 @@ public final class MainActivity extends ComponentActivity {
                 runOnUiThread(() -> statusText.setText("No se pudo abrir la cámara: " + detail));
             }
         }, ContextCompat.getMainExecutor(this));
+    }
+
+    private void toggleFlashMode() {
+        if (frontCameraActive) {
+            if (screenFlashActive) {
+                endScreenFlash();
+            } else {
+                beginScreenFlash();
+                flashButton.setText("FLASH FRONTAL: ACTIVO · TOCA LA PANTALLA PARA APAGAR");
+                statusText.setText("Iluminación frontal de pantalla activada.");
+            }
+            return;
+        }
+        toggleRearTorch();
     }
 
     private void toggleRearTorch() {
@@ -714,6 +734,9 @@ public final class MainActivity extends ComponentActivity {
             attributes.screenBrightness = previousScreenBrightness;
             getWindow().setAttributes(attributes);
             screenFlashActive = false;
+        }
+        if (flashButton != null && frontCameraActive) {
+            flashButton.setText("FLASH FRONTAL: PANTALLA");
         }
     }
 
