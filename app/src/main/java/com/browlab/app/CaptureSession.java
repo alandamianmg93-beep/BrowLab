@@ -147,21 +147,21 @@ public final class CaptureSession {
      * the snapshot. Temporary, unselected video candidates are intentionally omitted.
      */
     public synchronized String toSnapshot() {
-        StringBuilder output = new StringBuilder(SNAPSHOT_HEADER).append('\\n');
+        StringBuilder output = new StringBuilder(SNAPSHOT_HEADER).append('\n');
         for (View view : View.values()) {
             ImageEntry entry = entries.get(view);
             if (entry == null) {
-                output.append("EMPTY\\t").append(view.name()).append('\\n');
+                output.append("EMPTY\t").append(view.name()).append('\n');
                 continue;
             }
-            output.append("ENTRY\\t")
-                    .append(view.name()).append('\\t')
-                    .append(entry.source.name()).append('\\t')
-                    .append(entry.state.name()).append('\\t')
-                    .append(Float.toString(entry.qualityScore)).append('\\t')
-                    .append(entry.qualityAssessed).append('\\t')
-                    .append(encodeSnapshotField(entry.uri)).append('\\t')
-                    .append(encodeSnapshotField(entry.qualityNote)).append('\\n');
+            output.append("ENTRY\t")
+                    .append(view.name()).append('\t')
+                    .append(entry.source.name()).append('\t')
+                    .append(entry.state.name()).append('\t')
+                    .append(Float.toString(entry.qualityScore)).append('\t')
+                    .append(entry.qualityAssessed).append('\t')
+                    .append(encodeSnapshotField(entry.uri)).append('\t')
+                    .append(encodeSnapshotField(entry.qualityNote)).append('\n');
         }
         return output.toString();
     }
@@ -172,7 +172,7 @@ public final class CaptureSession {
      */
     public synchronized void restoreSnapshot(String snapshot) {
         if (snapshot == null) throw new IllegalArgumentException("Snapshot is null.");
-        String[] lines = snapshot.split("\\n", -1);
+        String[] lines = snapshot.split("\n", -1);
         if (lines.length < 4 || !SNAPSHOT_HEADER.equals(lines[0])) {
             throw new IllegalArgumentException("Unsupported capture session snapshot.");
         }
@@ -182,7 +182,7 @@ public final class CaptureSession {
         for (int lineIndex = 1; lineIndex < lines.length; lineIndex++) {
             String line = lines[lineIndex];
             if (line.isEmpty() && lineIndex == lines.length - 1) continue;
-            String[] fields = line.split("\\t", -1);
+            String[] fields = line.split("\t", -1);
             if (fields.length < 2) {
                 throw new IllegalArgumentException("Malformed capture session entry.");
             }
