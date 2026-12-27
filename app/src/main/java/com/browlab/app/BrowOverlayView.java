@@ -18,6 +18,7 @@ public final class BrowOverlayView extends View {
     private static final int[] BROW_B = {300, 293, 334, 296, 336, 285, 295, 282, 283, 276};
 
     private final Paint cyanPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint magentaPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pointPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -30,7 +31,7 @@ public final class BrowOverlayView extends View {
     private boolean coordinatesMappedToView = false;
     private boolean showContours = true;
     private boolean showPoints = true;
-    private float strokeWidthDp = 1.45f;
+    private float strokeWidthDp = 2.35f;
 
     public BrowOverlayView(Context context) { super(context); init(); }
     public BrowOverlayView(Context context, AttributeSet attrs) { super(context, attrs); init(); }
@@ -40,12 +41,17 @@ public final class BrowOverlayView extends View {
         cyanPaint.setStyle(Paint.Style.STROKE);
         cyanPaint.setStrokeCap(Paint.Cap.ROUND);
         cyanPaint.setStrokeJoin(Paint.Join.ROUND);
-        cyanPaint.setColor(0xFF55E8F2);
+        cyanPaint.setColor(0xFF66F4FF);
+
+        glowPaint.setStyle(Paint.Style.STROKE);
+        glowPaint.setStrokeCap(Paint.Cap.ROUND);
+        glowPaint.setStrokeJoin(Paint.Join.ROUND);
+        glowPaint.setColor(0x6655E8F2);
 
         magentaPaint.setStyle(Paint.Style.STROKE);
         magentaPaint.setStrokeCap(Paint.Cap.ROUND);
         magentaPaint.setStrokeJoin(Paint.Join.ROUND);
-        magentaPaint.setColor(0xFFFF72D2);
+        magentaPaint.setColor(0xFFFF8BE0);
 
         fillPaint.setStyle(Paint.Style.FILL);
         fillPaint.setColor(0x2855E8F2);
@@ -88,6 +94,7 @@ public final class BrowOverlayView extends View {
     private void updateStroke() {
         cyanPaint.setStrokeWidth(dp(strokeWidthDp));
         magentaPaint.setStrokeWidth(dp(strokeWidthDp));
+        glowPaint.setStrokeWidth(dp(strokeWidthDp * 3.2f));
     }
 
     @Override
@@ -109,14 +116,20 @@ public final class BrowOverlayView extends View {
         Path perimeter = smoothPath(points, true);
         if (showContours) {
             canvas.drawPath(perimeter, fillPaint);
+            glowPaint.setColor(outlinePaint == cyanPaint ? 0x6655E8F2 : 0x66FF72D2);
+            canvas.drawPath(perimeter, glowPaint);
             canvas.drawPath(perimeter, outlinePaint);
             // Stronger, separate upper/lower guide strokes for precise visual reading.
             PointF[] upper = new PointF[5];
             PointF[] lower = new PointF[5];
             System.arraycopy(points, 0, upper, 0, 5);
             System.arraycopy(points, 5, lower, 0, 5);
-            canvas.drawPath(smoothPath(upper, false), outlinePaint);
-            canvas.drawPath(smoothPath(lower, false), outlinePaint);
+            Path upperPath = smoothPath(upper, false);
+            Path lowerPath = smoothPath(lower, false);
+            canvas.drawPath(upperPath, glowPaint);
+            canvas.drawPath(lowerPath, glowPaint);
+            canvas.drawPath(upperPath, outlinePaint);
+            canvas.drawPath(lowerPath, outlinePaint);
         }
         if (showPoints) {
             float radius = dp(2.0f);
