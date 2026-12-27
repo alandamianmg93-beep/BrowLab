@@ -376,6 +376,15 @@ public final class MainActivity extends ComponentActivity {
         deleteParams.leftMargin = dp(8);
         editRow.addView(deleteProfileButton, deleteParams);
 
+        Button diagnosticsButton = makeButton("PRUEBA DE FUNCIONAMIENTO");
+        diagnosticsButton.setTextSize(11);
+        LinearLayout.LayoutParams diagnosticsParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(44));
+        diagnosticsParams.topMargin = dp(8);
+        bottomPanel.addView(diagnosticsButton, diagnosticsParams);
+        diagnosticsButton.setOnClickListener(v ->
+                startActivity(new Intent(this, DiagnosticsActivity.class)));
+
         LinearLayout precisionRow = new LinearLayout(this);
         precisionRow.setOrientation(LinearLayout.HORIZONTAL);
         precisionRow.setGravity(Gravity.CENTER_VERTICAL);
