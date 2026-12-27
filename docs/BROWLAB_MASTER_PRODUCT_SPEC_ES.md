@@ -415,3 +415,14 @@ Esta sección separa requisitos de producto, código existente y validación com
 - Se separaron dos indicadores que no deben confundirse: **desviación bilateral facial 2D** (cinco pares de landmarks faciales, excluyendo cejas) y **desviación de dos anclajes de ceja** (solo un par de landmarks, no forma completa ni análisis del vello). Se añadieron pruebas para que una alteración de ceja no contamine el índice facial y viceversa.
 
 **Límites vigentes:** los indicadores de calidad no evalúan todavía calidad regional de cejas ni pose; la selección de vídeo sigue siendo muestreo temporal y selección manual; los dos índices bilaterales son geometría 2D orientativa, no una puntuación de simetría estética ni una medición calibrada. Continúan pendientes la segmentación real del vello, los seis anclajes por ceja, el 3D fusionado, el seguimiento durante oclusiones, visagismo, simulación, modo Depilación y herramientas profesionales.
+
+
+### Actualización de implementación — evaluación separada de zonas de cejas
+
+- Se añadió EyebrowRegionAssessor para obtener dos recuadros aproximados independientes desde los landmarks de la ceja A y B.
+- Se calculan brillo, contraste, clipping y detalle de alta frecuencia por separado en cada recuadro de la fotografía frontal.
+- El análisis local de recuadros no activa la alerta de resolución de la imagen completa; conserva dimensiones y métricas de cada zona por separado en el perfil numérico local.
+- Si faltan landmarks o la geometría de una región es degenerada, esa región queda como no evaluable; no se fabrica una caja a partir de puntos incompletos.
+- La interfaz explica que las zonas incluyen piel circundante y no son máscaras de pelo. No distinguen vello, maquillaje, tatuaje ni piel por sí solas.
+
+Este avance mejora la revisión de la calidad local antes de futuras etapas de segmentación, pero no detecta todavía pelo individual, densidad, dirección, grosor ni límites de depilación. Tampoco bloquea ni autoriza una recomendación estética.
