@@ -874,6 +874,12 @@ public final class MainActivity extends ComponentActivity {
 
     private void startCamera(CameraSelector selector) {
         if (screenFlashActive) endScreenFlash();
+        Camera previousCamera = activeCamera;
+        if (previousCamera != null && previousCamera.getCameraInfo().hasFlashUnit()) {
+            // Scanner transitions use startCamera directly, so torch shutdown
+            // belongs here rather than only in the manual camera-switch button.
+            previousCamera.getCameraControl().enableTorch(false);
+        }
         overlayView.clearFace();
         invalidatePreviewOutputTransform();
         frameTransforms.clear();
