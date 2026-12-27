@@ -53,6 +53,8 @@ public final class ViewOrientationAssessor {
         return Float.isFinite(leftOffset) && Float.isFinite(rightOffset)
                 && Math.abs(leftOffset) >= PROFILE_MIN_ABS_OFFSET
                 && Math.abs(rightOffset) >= PROFILE_MIN_ABS_OFFSET
+                && Math.abs(leftOffset) <= PROFILE_MAX_ABS_OFFSET
+                && Math.abs(rightOffset) <= PROFILE_MAX_ABS_OFFSET
                 && Math.signum(leftOffset) != Math.signum(rightOffset);
     }
 
