@@ -1,6 +1,7 @@
 package com.browlab.app;
 
 import android.graphics.Bitmap;
+import android.content.Intent;
 import android.graphics.ImageDecoder;
 import android.net.Uri;
 import android.os.Bundle;
@@ -265,6 +266,29 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                 12, 0xFF91A8B8, false);
         scope.setPadding(0, dp(18), 0, 0);
         resultList.addView(scope);
+
+        Button liveButton = new Button(this);
+        liveButton.setText("ABRIR VISTA EN VIVO");
+        liveButton.setTextSize(14);
+        liveButton.setTextColor(0xFF06131A);
+        liveButton.setAllCaps(false);
+        liveButton.setTypeface(null, android.graphics.Typeface.BOLD);
+        liveButton.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFF55DDE8));
+        LinearLayout.LayoutParams liveParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(54));
+        liveParams.topMargin = dp(20);
+        resultList.addView(liveButton, liveParams);
+        liveButton.setOnClickListener(v -> {
+            Intent intent = new Intent(this, MainActivity.class);
+            startActivity(intent);
+        });
+
+        TextView liveNote = makeText(
+                "La vista en vivo muestra referencias faciales preliminares. "
+                + "El seguimiento sobre una malla 3D fusionada y el diseño definitivo de cejas aún están en desarrollo.",
+                11, 0xFF91A8B8, false);
+        liveNote.setPadding(0, dp(10), 0, 0);
+        resultList.addView(liveNote);
     }
 
     private void showFailure(String message) {
