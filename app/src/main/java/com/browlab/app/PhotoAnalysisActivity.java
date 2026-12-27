@@ -258,62 +258,93 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         }
     }
 
-    private String individualRationale(ViewResult front, float[] offsets) {
-        StringBuilder description=new StringBuilder();
-        for(int side=0;side<2;side++) {
-            Bitmap image=front.previewBitmap;
-            JSONArray inner=front.points.optJSONArray(BrowReference.INNER[side]);
-            JSONArray outer=front.points.optJSONArray(BrowReference.OUTER[side]);
-            if(inner==null || outer==null) continue;
-            BrowReference eye=new BrowReference((float)inner.optDouble(0)*image.getWidth(),
-                    (float)inner.optDouble(1)*image.getHeight(),
-                    (float)outer.optDouble(0)*image.getWidth(),
-                    (float)outer.optDouble(1)*image.getHeight());
-            float[] x=new float[10],y=new float[10];
-            boolean complete=true;
-            for(int j=0;j<10;j++) {
-                JSONArray point=front.points.optJSONArray(BrowReference.CHAINS[side][j]);
-                if(point==null) { complete=false; break; }
-                float offset=offsets==null?0:offsets[side*10+j];
-                x[j]=(float)point.optDouble(0)*image.getWidth()+eye.projectX(0,offset);
-                y[j]=(float)point.optDouble(1)*image.getHeight()+eye.projectY(0,offset);
-            }
-            if(complete) {
-                description.append("\nCeja ").append(side==0?"A":"B").append(": ")
-                        .append(BrowDesignRationale.explain(NaturalBrowContour.fit(eye,x,y)));
-            }
+    private VisagismMapping.Landmarks photoLandmarks(ViewResult front) {
+        return index->{
+            JSONArray point=front.points.optJSONArray(index);
+            if(point==null)return null;
+            return new float[]{(float)point.optDouble(0)*front.previewBitmap.getWidth(),
+                    (float)point.optDouble(1)*front.previewBitmap.getHeight()};
+        };
+    }
+
+    private VisagismDesign.Input photoInput(ViewResult front,VisagismMapping.Landmarks lm,int side,boolean evidence) {
+        VisagismMapping.Side map=VisagismMapping.side(lm,side);
+        if(map==null)return null;
+        float[] x=new float[10],y=new float[10];
+        for(int j=0;j<10;j++){
+            float[] p=lm.get(BrowReference.CHAINS[side][j]);
+            if(!VisagismMapping.valid(p))return null;
+            x[j]=p[0];y[j]=p[1];
         }
-        return description.toString();
+        Bitmap image=front.previewBitmap;
+        float[] offsets=evidence?PhotoBrowEvidence.estimate(map.eye,x,y,(px,py)->{
+            int ix=Math.round(px),iy=Math.round(py);
+            if(ix<0||iy<0||ix>=image.getWidth()||iy>=image.getHeight())return Float.NaN;
+            int color=image.getPixel(ix,iy);
+            return .2126f*((color>>16)&255)+.7152f*((color>>8)&255)+.0722f*(color&255);
+        }):new float[10];
+        return offsets==null?null:new VisagismDesign.Input(map,x,y,offsets);
+    }
+
+    private String individualRationale(ViewResult front,float[] offsets) {
+        VisagismMapping.Landmarks lm=photoLandmarks(front);
+        VisagismDesign.Input a=photoInput(front,lm,0,false),b=photoInput(front,lm,1,false);
+        if(a==null||b==null)return "\nNo se pudieron medir las referencias de ambos ojos.";
+        VisagismMapping.Plane plane=VisagismMapping.plane(lm,a.map,b.map);
+        if(plane==null)return "\nLa perspectiva no permite una comparación bilateral fiable.";
+        StringBuilder desc=new StringBuilder();
+        if(Float.isFinite(plane.aspect)){
+            desc.append(String.format(java.util.Locale.US,
+                "\nProporción facial visible: alto/ancho %.2f. ",plane.aspect));
+            desc.append(plane.aspect>1.35f
+                ?"Se favorece suavemente un arco menos elevado sin cambiar la identidad natural."
+                :"Se conserva la dirección del arco de cada ceja sin imponer una forma facial fija.");
+        }
+        VisagismDesign.Input[] input={a,b};
+        NaturalBrowContour[] curves=new NaturalBrowContour[2];
+        for(int s=0;s<2;s++){
+            float[] local=offsets==null?new float[10]:java.util.Arrays.copyOfRange(offsets,s*10,s*10+10);
+            NaturalBrowContour c=input[s].curve(local);
+            curves[s]=c;
+            desc.append("\nCeja ").append(s==0?"A":"B").append(": ")
+                    .append(BrowDesignRationale.explain(c));
+            if(c==null)continue;
+            VisagismMapping.Side ref=input[s].map;
+            float head=VisagismMapping.intervalDistance(c.headLimit,ref.headMin(plane,c.center[0]),ref.headMax(plane,c.center[0]));
+            float tail=ref.tailAt(c.center[4]),tailDelta=c.u[4]-tail;
+            desc.append(String.format(java.util.Locale.US,
+                " Inicio: separación %.0f%% del ancho del ojo respecto a la zona de referencia.",
+                100*head));
+            if(VisagismMapping.lift(c)>=.035f) {
+                float peak=VisagismMapping.apex(c)[0];
+                desc.append(String.format(java.util.Locale.US,
+                    " Arco: %.0f%% del eje ocular (%s).",peak*100,
+                    ref.irisUsable?"comparado con limbo y canto externo":"limbo no fiable; referencia lateral aproximada"));
+            }else desc.append(" Arco discreto: no forzar un pico.");
+            if(tail>.75f&&tail<2.1f)
+                desc.append(String.format(java.util.Locale.US,
+                    " Cola: %.0f%% del ancho ocular de diferencia respecto a la línea nariz–canto externo.",
+                    100*Math.abs(tailDelta)));
+            desc.append(" Los límites del inicio y la cola se mantienen por falta de evidencia de pelo suficiente.");
+        }
+        if(curves[0]!=null&&curves[1]!=null){
+            float w0=VisagismMapping.width(curves[0]),w1=VisagismMapping.width(curves[1]);
+            float levels=Math.abs(plane.vertical(a.map.point(curves[0].u[0],curves[0].center[0]))
+                    -plane.vertical(b.map.point(curves[1].u[0],curves[1].center[0])));
+            desc.append(String.format(java.util.Locale.US,
+                "\nComparación bilateral: diferencia de grosor central %.0f%% del ancho ocular local; "
+                +"diferencia de altura de los inicios %.0f%% de la distancia interocular.",
+                Math.abs(w0-w1)*100,levels/plane.span*100));
+            desc.append(" Se busca equilibrio conservando la asimetría natural, sin reflejar una ceja sobre la otra.");
+        }
+        return desc.toString();
     }
 
     private float[] estimateBrowProposal(ViewResult front) {
-        Bitmap image=front.previewBitmap;
-        float[] out=new float[20];
-        for (int side=0;side<2;side++) {
-            JSONArray inner=front.points.optJSONArray(BrowReference.INNER[side]);
-            JSONArray outer=front.points.optJSONArray(BrowReference.OUTER[side]);
-            if(inner==null || outer==null) return null;
-            BrowReference eye=new BrowReference((float)inner.optDouble(0)*image.getWidth(),
-                    (float)inner.optDouble(1)*image.getHeight(),
-                    (float)outer.optDouble(0)*image.getWidth(),
-                    (float)outer.optDouble(1)*image.getHeight());
-            float[] x=new float[10], y=new float[10];
-            for(int j=0;j<10;j++) {
-                JSONArray pt=front.points.optJSONArray(BrowReference.CHAINS[side][j]);
-                if(pt==null) return null;
-                x[j]=(float)pt.optDouble(0)*image.getWidth();
-                y[j]=(float)pt.optDouble(1)*image.getHeight();
-            }
-            float[] offsets=PhotoBrowEvidence.estimate(eye,x,y,(px,py)->{
-                int ix=Math.round(px),iy=Math.round(py);
-                if(ix<0 || iy<0 || ix>=image.getWidth() || iy>=image.getHeight()) return Float.NaN;
-                int color=image.getPixel(ix,iy);
-                return .2126f*((color>>16)&255)+.7152f*((color>>8)&255)+.0722f*(color&255);
-            });
-            if(offsets==null) return null;
-            System.arraycopy(offsets,0,out,side*10,10);
-        }
-        return out;
+        VisagismMapping.Landmarks lm=photoLandmarks(front);
+        VisagismDesign.Input a=photoInput(front,lm,0,true),b=photoInput(front,lm,1,true);
+        if(a==null||b==null)return null;
+        return VisagismDesign.optimise(a,b,VisagismMapping.plane(lm,a.map,b.map));
     }
 
     private Bitmap decodeAndScale(Uri uri) throws Exception {
@@ -543,11 +574,12 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
             if (i==0) {
                 TextView rationale=makeText(proposedOffsets!=null
                         ? "PROPUESTA · Natural y conservadora\nSe conservan el nacimiento, la dirección del arco y la longitud de cada ceja. "
-                          + "El ancho central se ajusta al contraste visible de tu fotografía. La cola se afina y el comienzo se redondea; no se impone una plantilla idéntica a ambos lados. "
+                          + "El diseño se calcula con referencias del inicio, arco lateral y cola, proporción facial y equilibrio bilateral. Solo se optimiza el grosor central dentro de zonas con evidencia de contraste; no se importa una plantilla. "
                           + individualRationale(result,proposedOffsets)
                           + "\nComprueba el resultado sobre el vello real: contraste no equivale a segmentación."
-                        : "No hay suficiente evidencia visual en ambas cejas para ajustar el contorno al vello. "
-                          + "Se muestra únicamente una referencia suave. Prueba otra foto frontal con luz uniforme, sin sombras ni maquillaje.",
+                        : "No hay una propuesta automática fiable: falta evidencia visual o alineación frontal. "
+                          + "Se muestra únicamente la referencia anatómica medible. Prueba otra foto frontal con luz uniforme, sin sombras ni maquillaje."
+                          + individualRationale(result,null),
                         13,0xFFD7E2EA,false);
                 rationale.setPadding(0,dp(12),0,dp(8));
                 resultList.addView(rationale);
@@ -566,15 +598,21 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                     resultList.addView(compare,new LinearLayout.LayoutParams(-1,dp(48)));
                 }
                 Button anatomyLines=new Button(this);
-                anatomyLines.setText("Mostrar líneas de visagismo");
+                final int[] mode={2};
+                photoView.setMappingMode(2);
+                anatomyLines.setText("Visagismo: completo");
                 anatomyLines.setAllCaps(false);
                 anatomyLines.setOnClickListener(v->{
-                    boolean show=!anatomyLines.isSelected();
-                    anatomyLines.setSelected(show);
-                    photoView.setShowPoints(show);
-                    anatomyLines.setText(show?"Ocultar líneas de visagismo":"Mostrar líneas de visagismo");
+                    mode[0]=(mode[0]+1)%3;
+                    photoView.setMappingMode(mode[0]);
+                    anatomyLines.setText(mode[0]==0?"Visagismo: oculto":
+                            mode[0]==1?"Visagismo: básico":"Visagismo: completo");
                 });
                 resultList.addView(anatomyLines,new LinearLayout.LayoutParams(-1,dp(48)));
+                TextView legend=makeText("Verticales: inicio (canto interno y nariz), zona del arco (limbo y canto externo). "
+                        +"Diagonales: ala nasal → canto externo → nivel de la cola. Horizontales: comparación superior e inferior de los inicios. "
+                        +"Central: eje facial proyectado. El limbo solo se muestra con iris evaluable.",12,0xFFB7C9D5,false);
+                resultList.addView(legend);
             }
         }
         ViewResult leftProfile = results.get(1);
@@ -599,7 +637,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         }
         TextView scope = makeText(
                 "Este resultado contiene referencias faciales y orientación estimada. "
-                + "La propuesta por contraste es experimental; no es segmentación de vello validada ni medición en milímetros.",
+                + "La optimización usa geometría facial y contraste experimental; no es segmentación de vello validada, escala métrica ni una evaluación universal de belleza.",
                 12, 0xFF91A8B8, false);
         scope.setPadding(0, dp(18), 0, 0);
         resultList.addView(scope);

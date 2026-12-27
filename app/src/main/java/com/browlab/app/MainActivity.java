@@ -110,6 +110,7 @@ public final class MainActivity extends ComponentActivity {
     private boolean frontCameraActive = true;
     private boolean showContours = true;
     private boolean showPoints = false;
+    private int mappingMode;
     private float[] pendingReviewedProposal;
     private long proposalDeadline;
     private volatile float[] latestFacePoseMatrix;
@@ -356,6 +357,15 @@ public final class MainActivity extends ComponentActivity {
         adjustments.addView(undo,new LinearLayout.LayoutParams(0,dp(48),1));
         bottomPanel.addView(adjustments);
 
+        Button mappingButton=makeButton("VISAGISMO: OFF");
+        mappingButton.setOnClickListener(v->{
+            mappingMode=(mappingMode+1)%3;
+            overlayView.setMappingMode(mappingMode);
+            mappingButton.setText(mappingMode==0?"VISAGISMO: OFF":
+                    mappingMode==1?"VISAGISMO: BASE":"VISAGISMO: COMPLETO");
+        });
+        bottomPanel.addView(mappingButton,new LinearLayout.LayoutParams(-1,dp(44)));
+
         Button diagnosticsButton = makeButton("PRUEBA DE FUNCIONAMIENTO");
         diagnosticsButton.setTextSize(11);
         LinearLayout.LayoutParams diagnosticsParams = new LinearLayout.LayoutParams(
@@ -432,7 +442,7 @@ public final class MainActivity extends ComponentActivity {
         });
 
         TextView note = new TextView(this);
-        note.setText("El contorno continuo es una referencia anatómica. Activa Puntos para ver las líneas de visagismo; Editar puntos permite ajustar cada ceja. No delimita el vello real.");
+        note.setText("Activa Visagismo para referencias independientes (inicio, arco, cola y niveles); Puntos muestra los controles de edición. Las referencias bilaterales requieren vista frontal. No delimitan vello real.");
         note.setTextColor(0xFF8FA4B5);
         note.setTextSize(10);
         note.setGravity(Gravity.CENTER);
@@ -1255,7 +1265,7 @@ public final class MainActivity extends ComponentActivity {
 
     private static final int[] DISPLAY_POINTS = {
             70,63,105,66,107,55,65,52,53,46,300,293,334,296,336,285,295,282,283,276,
-            133,362,98,327,33,263,1,234,454,10,152,168
+            133,362,98,327,33,263,1,234,454,10,152,168,468,469,470,471,472,473,474,475,476,477
     };
 
     private void analyzeFrame(@NonNull ImageProxy image, long request) {
@@ -1308,16 +1318,22 @@ public final class MainActivity extends ComponentActivity {
                 Map<Integer, PointF> points = new HashMap<>();
                 if (result.faceLandmarks().size() == 1) {
                     List<NormalizedLandmark> face = result.faceLandmarks().get(0);
-                    float[] normalized = new float[DISPLAY_POINTS.length * 2];
-                    for (int i = 0; i < DISPLAY_POINTS.length; i++) {
-                        NormalizedLandmark landmark = face.get(DISPLAY_POINTS[i]);
-                        normalized[2*i] = landmark.x();
-                        normalized[2*i+1] = landmark.y();
-                    }
-                    float[] mapped = BrowCoordinateMapper.mapUprightNormalizedPointsToPreview(
-                            normalized, width, height, rotation, matrix);
-                    for (int i = 0; i < DISPLAY_POINTS.length; i++) {
-                        points.put(DISPLAY_POINTS[i], new PointF(mapped[2*i], mapped[2*i+1]));
+                    // Iris landmarks are optional on older models. Missing iris
+                    // suppresses only the limbus guide, not the camera observation.
+                    int count=0;
+                    for(int index:DISPLAY_POINTS) if(index<face.size()) count++;
+                    if(count>0){
+                        int[] ids=new int[count];
+                        float[] normalized=new float[count*2];
+                        int i=0;
+                        for(int index:DISPLAY_POINTS){
+                            if(index>=face.size())continue;
+                            NormalizedLandmark landmark=face.get(index);
+                            ids[i]=index;normalized[2*i]=landmark.x();normalized[2*i+1]=landmark.y();i++;
+                        }
+                        float[] mapped=BrowCoordinateMapper.mapUprightNormalizedPointsToPreview(
+                                normalized,width,height,rotation,matrix);
+                        for(i=0;i<count;i++)points.put(ids[i],new PointF(mapped[2*i],mapped[2*i+1]));
                     }
                 }
                 runOnUiThread(() -> presentFrame(target, captured, info, result, points));
