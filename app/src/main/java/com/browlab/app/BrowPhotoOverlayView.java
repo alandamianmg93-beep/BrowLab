@@ -17,6 +17,8 @@ public final class BrowPhotoOverlayView extends BrowOverlayView {
     private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final RectF destination = new RectF();
     private int focus = -1;
+    private float[] proposed;
+    private boolean proposalInstalled;
 
     public BrowPhotoOverlayView(Context context, Bitmap bitmap, JSONArray points) {
         super(context);
@@ -35,6 +37,15 @@ public final class BrowPhotoOverlayView extends BrowOverlayView {
             remap();
         });
     }
+
+    void showProposal(float[] offsets) {
+        proposed=BrowDesignHandoff.valid(offsets)?offsets.clone():null;
+        proposalInstalled=false;
+        resetAdjustments();
+        focus=-1;
+        remap();
+    }
+    boolean isProposalInstalled() { return proposalInstalled; }
 
     @Override public boolean onTouchEvent(android.view.MotionEvent event) {
         if (event.getActionMasked() == android.view.MotionEvent.ACTION_UP) performClick();
@@ -66,6 +77,8 @@ public final class BrowPhotoOverlayView extends BrowOverlayView {
             mapped.put(item.getKey(),new PointF(x+p.x*width,y+p.y*height));
         }
         setFaceMappedToPreview(mapped);
+        if (proposed!=null && !proposalInstalled && focus<0)
+            proposalInstalled=applyReviewedProposal(proposed);
     }
 
     @Override protected void onDraw(Canvas canvas) {

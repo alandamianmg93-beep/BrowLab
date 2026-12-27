@@ -109,7 +109,9 @@ public final class MainActivity extends ComponentActivity {
     private boolean screenFlashActive = false;
     private boolean frontCameraActive = true;
     private boolean showContours = true;
-    private boolean showPoints = true;
+    private boolean showPoints = false;
+    private float[] pendingReviewedProposal;
+    private long proposalDeadline;
     private volatile float[] latestFacePoseMatrix;
     private final ArrayDeque<List<float[]>> recentLandmarkFrames = new ArrayDeque<>();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -160,6 +162,8 @@ public final class MainActivity extends ComponentActivity {
         getWindow().setStatusBarColor(Color.rgb(8, 11, 16));
         getWindow().setNavigationBarColor(Color.rgb(8, 11, 16));
         buildInterface();
+        pendingReviewedProposal=BrowDesignHandoff.consume();
+        proposalDeadline=SystemClock.uptimeMillis()+30_000L;
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
                 == PackageManager.PERMISSION_GRANTED) {
@@ -296,7 +300,7 @@ public final class MainActivity extends ComponentActivity {
         editRow.addView(contourButton, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.MATCH_PARENT, 1f));
 
-        Button pointsButton = makeButton("PUNTOS  ON");
+        Button pointsButton = makeButton("PUNTOS  OFF");
         pointsButton.setOnClickListener(v -> {
             showPoints = !showPoints;
             pointsButton.setText(showPoints ? "PUNTOS  ON" : "PUNTOS  OFF");
@@ -404,15 +408,15 @@ public final class MainActivity extends ComponentActivity {
         thicknessLabel.setPadding(dp(9), 0, dp(4), 0);
         precisionRow.addView(thicknessLabel);
         SeekBar thicknessSeek = new SeekBar(this);
-        thicknessSeek.setMax(50);
-        thicknessSeek.setProgress(5);
+        thicknessSeek.setMax(22);
+        thicknessSeek.setProgress(3);
         thicknessSeek.setProgressTintList(android.content.res.ColorStateList.valueOf(0xFF55E8F2));
         thicknessSeek.setThumbTintList(android.content.res.ColorStateList.valueOf(0xFF55E8F2));
         precisionRow.addView(thicknessSeek, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.MATCH_PARENT, 1f));
         thicknessSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                overlayView.setStrokeWidthDp(1f + progress * 0.1f);
+                overlayView.setStrokeWidthDp(.55f + progress * 0.1f);
             }
             @Override public void onStartTrackingTouch(SeekBar seekBar) {}
             @Override public void onStopTrackingTouch(SeekBar seekBar) {}
@@ -422,12 +426,13 @@ public final class MainActivity extends ComponentActivity {
         precisionRow.addView(resetGuidesButton, new LinearLayout.LayoutParams(dp(86),
                 LinearLayout.LayoutParams.MATCH_PARENT));
         resetGuidesButton.setOnClickListener(v -> {
+            pendingReviewedProposal=null;
             overlayView.resetAdjustments();
             statusText.setText("Ajustes de puntos restablecidos a la malla facial detectada.");
         });
 
         TextView note = new TextView(this);
-        note.setText("Activa Editar puntos para mover cada ceja por separado. Los puntos grandes indican inicio, arco si se distingue y cola. No detectan el borde del vello.");
+        note.setText("El contorno continuo es una referencia anatómica. Activa Puntos para ver las líneas de visagismo; Editar puntos permite ajustar cada ceja. No delimita el vello real.");
         note.setTextColor(0xFF8FA4B5);
         note.setTextSize(10);
         note.setGravity(Gravity.CENTER);
@@ -613,6 +618,17 @@ public final class MainActivity extends ComponentActivity {
         }
     };
 
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        float[] reviewed=BrowDesignHandoff.consume();
+        if(reviewed!=null) {
+            overlayView.resetAdjustments();
+            pendingReviewedProposal=reviewed;
+            proposalDeadline=SystemClock.uptimeMillis()+30_000L;
+        }
+    }
+
     @Override protected void onStart() {
         super.onStart();
         started = true;
@@ -764,6 +780,15 @@ public final class MainActivity extends ComponentActivity {
         mainHandler.postAtTime(expireOverlay, captured + LiveContinuity.MAX_AGE_MS);
         overlayView.setFaded(false);
         overlayView.setFaceMappedToPreview(points);
+        if (!scanMode && pendingReviewedProposal!=null) {
+            if (now>proposalDeadline) {
+                pendingReviewedProposal=null;
+                android.widget.Toast.makeText(this,"No se pudo alinear la propuesta; vuelve a revisarla en la foto.",
+                        android.widget.Toast.LENGTH_LONG).show();
+            } else if (overlayView.applyReviewedProposal(pendingReviewedProposal)) {
+                pendingReviewedProposal=null;
+            }
+        }
         if (!scanMode) statusText.setText(verifyAnchors
                 ? "Prueba · comprueba nariz y esquinas de los ojos"
                 : overlayView.referenceStatus());

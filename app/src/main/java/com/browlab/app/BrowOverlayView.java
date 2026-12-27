@@ -2,7 +2,6 @@ package com.browlab.app;
 
 import android.content.Context;
 import android.graphics.Canvas;
-import android.graphics.DashPathEffect;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PointF;
@@ -14,25 +13,25 @@ import java.util.Map;
 
 /** Shared photo and video renderer. Only the live view enables manual adjustments. */
 public class BrowOverlayView extends View {
-    private final Paint line = stroke(1.5f), halo = stroke(3f), ray = stroke(.9f);
+    private final Paint line = stroke(.85f), halo = stroke(1.65f), ray = stroke(.65f);
     private final Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint rim = stroke(1f);
     private final Path path = new Path();
     private final PointF[][] sides = {new PointF[10], new PointF[10]};
+    private final NaturalBrowContour[] outlines = new NaturalBrowContour[2];
     private final BrowReference.Shape[] shapes = new BrowReference.Shape[2];
     private final BrowReference[] axes = new BrowReference[2];
     private Map<Integer, PointF> observed = java.util.Collections.emptyMap();
     // Only local per-eye deltas are stored. Never hold screen-space edits across frames.
     private final Map<Integer, PointF> edits = new HashMap<>();
     private final ArrayDeque<Map<Integer, PointF>> history = new ArrayDeque<>();
-    private boolean contours = true, points = true, check, faded, editing, suspended;
+    private boolean contours = true, points = false, check, faded, editing, suspended;
     private int active = -1, activeSide;
     private float downX, downY;
     private Map<Integer, PointF> beforeDrag;
 
     public BrowOverlayView(Context context) {
         super(context);
-        ray.setPathEffect(new DashPathEffect(new float[]{dp(4), dp(3)}, 0));
         setPalette(0xFF55E8F2, 0xFFFFFFFF);
     }
 
@@ -59,6 +58,7 @@ public class BrowOverlayView extends View {
 
     private void rebuild(int side) {
         shapes[side] = null;
+        outlines[side] = null;
         BrowReference basis = axes[side];
         if (basis == null || !basis.usable()) return;
         float[] xs = new float[10], ys = new float[10];
@@ -84,6 +84,10 @@ public class BrowOverlayView extends View {
             sides[side][i] = new PointF(xs[i], ys[i]);
         }
         shapes[side] = changed ? basis.inspect(xs, ys) : shape;
+        if (shapes[side] != null) {
+            outlines[side] = NaturalBrowContour.fit(basis,xs,ys);
+            if (outlines[side] == null) shapes[side] = null;
+        }
     }
 
     String referenceStatus() {
@@ -92,7 +96,7 @@ public class BrowOverlayView extends View {
         if (shapes[0] == null && shapes[1] == null) return "Cejas inciertas · vuelve al frente";
         if (shapes[0] == null || shapes[1] == null) return "Solo una ceja evaluable · referencia";
         if (!edits.isEmpty()) return "Ajuste manual · sin validar para depilar";
-        return editing ? "Edición activa · arrastra un punto" : "Referencia facial · sin indicación de depilación";
+        return editing ? "Edición activa · arrastra un punto" : "Contornos suaves · referencia anatómica";
     }
 
     public void clearFace() {
@@ -123,7 +127,7 @@ public class BrowOverlayView extends View {
     void setShowPoints(boolean value) { finishDrag(false); points = value; invalidate(); }
     void setStrokeWidthDp(float value) {
         line.setStrokeWidth(dp(value));
-        halo.setStrokeWidth(dp(value + 1.5f));
+        halo.setStrokeWidth(dp(value + .8f));
         invalidate();
     }
     void setPalette(int color, int pointColor) {
@@ -133,6 +137,28 @@ public class BrowOverlayView extends View {
         rim.setColor(pointColor == 0xFF000000 ? 0xEEFFFFFF : 0xEE041623);
         ray.setColor((color & 0xFFFFFF) | 0xCD000000);
         invalidate();
+    }
+
+    boolean applyReviewedProposal(float[] offsets) {
+        if (!BrowDesignHandoff.valid(offsets) || faded || observed.isEmpty()
+                || shapes[0] == null || shapes[1] == null) return false;
+        finishDrag(false);
+        Map<Integer, PointF> old = new HashMap<>(edits);
+        boolean wasSuspended = suspended;
+        edits.clear();
+        suspended = false;
+        for (int side=0;side<2;side++) for(int j=0;j<10;j++) {
+            float offset=offsets[side*10+j];
+            if (offset!=0) edits.put(BrowReference.CHAINS[side][j],new PointF(0,offset));
+        }
+        setFaceMappedToPreview(observed);
+        if (shapes[0]==null || shapes[1]==null) {
+            edits.clear(); edits.putAll(old); suspended=wasSuspended;
+            setFaceMappedToPreview(observed);
+            return false;
+        }
+        history.clear();
+        return true;
     }
 
     void resetAdjustments() {
@@ -169,15 +195,13 @@ public class BrowOverlayView extends View {
             PointF[] chain = sides[side];
             if (contours) {
                 PointF ala = observed.get(BrowReference.ALA[side]);
-                if (ala != null && !faded) {
+                if (ala != null && !faded && points) {
                     guide(canvas, ala, chain[BrowReference.HEAD]);
                     if (shape.arch >= 0) guide(canvas, ala, chain[shape.arch]);
                     guide(canvas, ala, chain[BrowReference.TAIL]);
                 }
                 path.rewind();
-                path.moveTo(chain[0].x, chain[0].y);
-                for (int i=1; i<10; i++) path.lineTo(chain[i].x, chain[i].y);
-                path.close();
+                buildOutline(path, axes[side], outlines[side]);
                 canvas.drawPath(path, halo);
                 canvas.drawPath(path, line);
             }
@@ -190,12 +214,30 @@ public class BrowOverlayView extends View {
                 }
             }
         }
-        if (contours && !faded && shapes[0] != null && shapes[1] != null) {
+        if (contours && points && !faded && shapes[0] != null && shapes[1] != null) {
             PointF nose = observed.get(1), bridge = observed.get(168);
             if (nose != null && bridge != null) guide(canvas, nose, bridge);
         }
     }
 
+    private static void buildOutline(Path path, BrowReference basis, NaturalBrowContour outline) {
+        // A single closed path: no overlapping perimeter/edge lines or polygon edges.
+        float[] first = outline.segment(0,true);
+        path.moveTo(basis.x+basis.projectX(first[0],first[1]),
+                basis.y+basis.projectY(first[0],first[1]));
+        for (int i=0;i<NaturalBrowContour.STATIONS-1;i++) cubic(path,basis,outline.segment(i,true),false);
+        for (int i=NaturalBrowContour.STATIONS-2;i>=0;i--) cubic(path,basis,outline.segment(i,false),true);
+        cubic(path,basis,outline.headCap(),false);
+        path.close();
+    }
+
+    private static void cubic(Path path, BrowReference basis, float[] p, boolean reverse) {
+        int a=reverse?4:2,b=reverse?2:4,c=reverse?0:6;
+        path.cubicTo(basis.x+basis.projectX(p[a],p[a+1]),basis.y+basis.projectY(p[a],p[a+1]),
+                basis.x+basis.projectX(p[b],p[b+1]),basis.y+basis.projectY(p[b],p[b+1]),
+                basis.x+basis.projectX(p[c],p[c+1]),basis.y+basis.projectY(p[c],p[c+1]));
+    }
+    
     private void guide(Canvas canvas, PointF a, PointF b) {
         canvas.drawLine(a.x,a.y,b.x,b.y,ray);
     }
