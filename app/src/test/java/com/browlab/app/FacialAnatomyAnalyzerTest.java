@@ -25,28 +25,39 @@ public class FacialAnatomyAnalyzerTest {
         return p;
     }
 
-    @Test public void symmetricLandmarksProduceFiniteRatiosAndLowAsymmetry() {
+    @Test public void symmetricLandmarksProduceFiniteRatiosAndZeroDeviation() {
         FacialAnatomyAnalyzer.Result result = FacialAnatomyAnalyzer.analyze(symmetricFace());
         assertTrue(result.isValid());
         assertTrue(result.getRatios().containsKey("face_width_to_eye_distance"));
-        assertEquals(0f, result.getAsymmetryIndex(), 1e-5f);
+        assertEquals(0f, result.getFacialBilateralDeviationIndex(), 1e-5f);
+        assertEquals(0f, result.getBrowAnchorDeviationIndex(), 1e-5f);
     }
 
     @Test public void missingLandmarksAreRejected() {
         assertFalse(FacialAnatomyAnalyzer.analyze(new float[20][3]).isValid());
     }
 
-    @Test public void outOfRangeLandmarkIsRejected() {
+    @Test public void nonFiniteRequiredLandmarkIsRejected() {
         float[][] points = symmetricFace();
         points[1][0] = Float.NaN;
         assertFalse(FacialAnatomyAnalyzer.analyze(points).isValid());
     }
 
-    @Test public void asymmetryIsMeasuredWithoutForcingSymmetry() {
+    @Test public void browAnchorDeviationDoesNotContaminateFacialDeviation() {
         float[][] points = symmetricFace();
         points[334][0] = 0.63f;
         FacialAnatomyAnalyzer.Result result = FacialAnatomyAnalyzer.analyze(points);
         assertTrue(result.isValid());
-        assertTrue(result.getAsymmetryIndex() > 0f);
+        assertEquals(0f, result.getFacialBilateralDeviationIndex(), 1e-5f);
+        assertTrue(result.getBrowAnchorDeviationIndex() > 0f);
+    }
+
+    @Test public void facialDeviationDoesNotContaminateBrowAnchorDeviation() {
+        float[][] points = symmetricFace();
+        points[454][1] = 0.54f;
+        FacialAnatomyAnalyzer.Result result = FacialAnatomyAnalyzer.analyze(points);
+        assertTrue(result.isValid());
+        assertTrue(result.getFacialBilateralDeviationIndex() > 0f);
+        assertEquals(0f, result.getBrowAnchorDeviationIndex(), 1e-5f);
     }
 }
