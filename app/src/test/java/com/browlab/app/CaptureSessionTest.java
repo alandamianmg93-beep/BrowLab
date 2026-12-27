@@ -116,6 +116,19 @@ public class CaptureSessionTest {
         }
     }
 
+    @Test public void clearRemovesEverySelectedViewAndVideoCandidate() {
+        CaptureSession session = acceptedSession();
+        session.addVideoCandidate(new CaptureSession.VideoCandidate(
+                "content://candidate", CaptureSession.View.FRONT, 100L, 0.9f, "sharp"));
+        session.clear();
+        assertEquals(CaptureSession.State.EMPTY, session.getState(CaptureSession.View.FRONT));
+        assertEquals(CaptureSession.State.EMPTY, session.getState(CaptureSession.View.LEFT));
+        assertEquals(CaptureSession.State.EMPTY, session.getState(CaptureSession.View.RIGHT));
+        assertEquals(0, session.acceptedCount());
+        assertTrue(session.getVideoCandidates(CaptureSession.View.FRONT).isEmpty());
+        assertFalse(session.isReadyForAnalysis());
+    }
+
     @Test public void videoChoosesBestCandidateButDoesNotAutoAcceptIt() {
         CaptureSession session = new CaptureSession();
         session.addVideoCandidate(new CaptureSession.VideoCandidate(
