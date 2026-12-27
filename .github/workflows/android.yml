@@ -9,6 +9,7 @@ on:
       - fix/coordinate-mapping-natural-brows
       - fix/reliable-capture-and-installation
       - feature/photo-video-intake
+      - feature/anatomy-analysis-foundation
   pull_request:
     branches:
       - main
