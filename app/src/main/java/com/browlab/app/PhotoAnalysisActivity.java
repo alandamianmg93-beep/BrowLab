@@ -61,11 +61,19 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         final FacialAnatomyAnalyzer.Result anatomy;
         final ImageQualityAssessor.Metrics imageQuality;
         final float noseOffset;
+        final EyebrowRegionAssessor.Region browARegion;
+        final EyebrowRegionAssessor.Region browBRegion;
+        final ImageQualityAssessor.Metrics browAQuality;
+        final ImageQualityAssessor.Metrics browBQuality;
 
         ViewResult(String key, int landmarkCount, JSONArray points, JSONArray pose,
                    float faceWidth, float faceHeight, float eyeDistance, Bitmap previewBitmap,
                    FacialAnatomyAnalyzer.Result anatomy,
-                   ImageQualityAssessor.Metrics imageQuality, float noseOffset) {
+                   ImageQualityAssessor.Metrics imageQuality, float noseOffset,
+                   EyebrowRegionAssessor.Region browARegion,
+                   EyebrowRegionAssessor.Region browBRegion,
+                   ImageQualityAssessor.Metrics browAQuality,
+                   ImageQualityAssessor.Metrics browBQuality) {
             this.key = key;
             this.landmarkCount = landmarkCount;
             this.points = points;
@@ -77,6 +85,10 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
             this.anatomy = anatomy;
             this.imageQuality = imageQuality;
             this.noseOffset = noseOffset;
+            this.browARegion = browARegion;
+            this.browBRegion = browBRegion;
+            this.browAQuality = browAQuality;
+            this.browBQuality = browBQuality;
         }
     }
 
@@ -197,9 +209,22 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                     FacialAnatomyAnalyzer.Result anatomy = "front".equals(keys[i])
                             ? FacialAnatomyAnalyzer.analyze(coordinateArray) : null;
                     float noseOffset = ViewOrientationAssessor.noseOffset(coordinateArray);
+                    EyebrowRegionAssessor.Region browARegion = null;
+                    EyebrowRegionAssessor.Region browBRegion = null;
+                    ImageQualityAssessor.Metrics browAQuality = null;
+                    ImageQualityAssessor.Metrics browBQuality = null;
+                    if ("front".equals(keys[i])) {
+                        browARegion = EyebrowRegionAssessor.compute(coordinateArray,
+                                EyebrowRegionAssessor.BROW_A, bitmap.getWidth(), bitmap.getHeight());
+                        browBRegion = EyebrowRegionAssessor.compute(coordinateArray,
+                                EyebrowRegionAssessor.BROW_B, bitmap.getWidth(), bitmap.getHeight());
+                        browAQuality = assessRegionQuality(bitmap, browARegion);
+                        browBQuality = assessRegionQuality(bitmap, browBRegion);
+                    }
                     results.add(new ViewResult(keys[i], face.size(), points, pose,
                             Math.max(0f, maxX - minX), Math.max(0f, maxY - minY), eyeDistance,
-                            bitmap, anatomy, imageQuality, noseOffset));
+                            bitmap, anatomy, imageQuality, noseOffset,
+                            browARegion, browBRegion, browAQuality, browBQuality));
                 } finally {
                     // Retain the analysed pixels for the result overlay; release them in onDestroy.
                 }
@@ -269,6 +294,12 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
             measurements.put(prefix + "sourceWidthPx", result.imageQuality.sourceWidth);
             measurements.put(prefix + "sourceHeightPx", result.imageQuality.sourceHeight);
         }
+        if (front.browARegion != null && front.browAQuality != null) {
+            putRegionQuality(measurements, "browA", front.browARegion, front.browAQuality);
+        }
+        if (front.browBRegion != null && front.browBQuality != null) {
+            putRegionQuality(measurements, "browB", front.browBRegion, front.browBQuality);
+        }
         JSONObject profile = new JSONObject();
         profile.put("views", views);
         profile.put("measurements", measurements);
@@ -292,6 +323,49 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         }
         return ImageQualityAssessor.analyze(bitmap.getWidth(), bitmap.getHeight(),
                 sampleWidth, sampleHeight, pixels);
+    }
+
+    private ImageQualityAssessor.Metrics assessRegionQuality(
+            Bitmap bitmap, EyebrowRegionAssessor.Region region) {
+        if (bitmap == null || region == null || !region.isUsable()) return null;
+        int sampleWidth = Math.max(3, Math.min(96, region.width()));
+        int sampleHeight = Math.max(3, Math.min(48, region.height()));
+        int[] pixels = new int[sampleWidth * sampleHeight];
+        for (int y = 0; y < sampleHeight; y++) {
+            int sourceY = region.top + Math.min(region.height() - 1,
+                    Math.round(y * (region.height() - 1f) / Math.max(1, sampleHeight - 1)));
+            for (int x = 0; x < sampleWidth; x++) {
+                int sourceX = region.left + Math.min(region.width() - 1,
+                        Math.round(x * (region.width() - 1f) / Math.max(1, sampleWidth - 1)));
+                pixels[y * sampleWidth + x] = bitmap.getPixel(sourceX, sourceY);
+            }
+        }
+        return ImageQualityAssessor.analyzePatch(region.width(), region.height(),
+                sampleWidth, sampleHeight, pixels);
+    }
+
+    private void putRegionQuality(JSONObject measurements, String prefix,
+                                   EyebrowRegionAssessor.Region region,
+                                   ImageQualityAssessor.Metrics metrics) throws Exception {
+        measurements.put(prefix + "_regionWidthPx", region.width());
+        measurements.put(prefix + "_regionHeightPx", region.height());
+        measurements.put(prefix + "_meanLuminance", metrics.meanLuminance);
+        measurements.put(prefix + "_luminanceStdDev", metrics.luminanceStdDev);
+        measurements.put(prefix + "_clippedPixelFraction", metrics.clippedPixelFraction);
+        measurements.put(prefix + "_laplacianVariance", metrics.laplacianVariance);
+    }
+
+    private String eyebrowRegionDescription(String label,
+                                             EyebrowRegionAssessor.Region region,
+                                             ImageQualityAssessor.Metrics metrics) {
+        if (region == null || metrics == null) {
+            return label + ": no evaluable con los anclajes actuales.";
+        }
+        return label + " · zona aproximada " + region.width() + "×" + region.height()
+                + " px · brillo " + String.format(java.util.Locale.US, "%.1f", metrics.meanLuminance)
+                + " · contraste " + String.format(java.util.Locale.US, "%.1f", metrics.luminanceStdDev)
+                + " · detalle " + String.format(java.util.Locale.US, "%.1f", metrics.laplacianVariance)
+                + " · " + metrics.summary();
     }
 
     private float distance(NormalizedLandmark a, NormalizedLandmark b) {
@@ -362,6 +436,24 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                         LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
                 anatomyParams.topMargin = dp(7);
                 resultList.addView(anatomySummary, anatomyParams);
+            }
+
+            if ("front".equals(result.key)) {
+                TextView browQuality = makeText(
+                        "CALIDAD VISUAL DE LAS ZONAS DE REFERENCIA\\n"
+                                + eyebrowRegionDescription("Zona de ceja A",
+                                        result.browARegion, result.browAQuality)
+                                + "\\n" + eyebrowRegionDescription("Zona de ceja B",
+                                        result.browBRegion, result.browBQuality)
+                                + "\\nEstas regiones son recuadros aproximados derivados de landmarks; "
+                                + "incluyen piel circundante y no detectan ni delimitan pelos individuales.",
+                        12, 0xFFB7C9D5, false);
+                browQuality.setPadding(dp(13), dp(11), dp(13), dp(11));
+                browQuality.setBackgroundColor(0xFF111D29);
+                LinearLayout.LayoutParams browQualityParams = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                browQualityParams.topMargin = dp(7);
+                resultList.addView(browQuality, browQualityParams);
             }
 
             TextView guideTitle = makeText("GUÍAS ANATÓMICAS SOBRE LA FOTOGRAFÍA", 11,
