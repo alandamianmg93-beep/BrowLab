@@ -859,11 +859,7 @@ public final class MainActivity extends ComponentActivity {
      * or a fused 3D reconstruction.
      */
     private boolean isValidFacialPoseMatrix(float[] matrix) {
-        if (matrix == null || matrix.length != 16) return false;
-        for (float value : matrix) {
-            if (!Float.isFinite(value)) return false;
-        }
-        return true;
+        return FacialPoseMatrix.isValid(matrix);
     }
 
     private double noseOffsetJson(JSONArray face) throws JSONException {
