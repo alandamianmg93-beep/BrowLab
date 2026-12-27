@@ -254,7 +254,12 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         }
         for (ViewResult result : results) {
             if (Float.isFinite(result.noseOffset)) {
-                measurements.put("noseOffset_" + result.key, result.noseOffset);
+                // Schema 2 measurements are non-negative numbers. Store magnitude
+                // separately from a 0/1 direction flag; UI retains the signed value.
+                measurements.put("noseOffsetMagnitude_" + result.key,
+                        Math.abs(result.noseOffset));
+                measurements.put("noseOffsetPositiveDirection_" + result.key,
+                        result.noseOffset >= 0f ? 1 : 0);
             }
             String prefix = "quality_" + result.key + "_";
             measurements.put(prefix + "meanLuminance", result.imageQuality.meanLuminance);
