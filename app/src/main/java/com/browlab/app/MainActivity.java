@@ -120,6 +120,7 @@ public final class MainActivity extends ComponentActivity {
     private boolean showContours = true;
     private boolean showPoints = true;
     private volatile List<float[]> latestFaceLandmarks = new ArrayList<>();
+    private volatile float[] latestFacePoseMatrix;
     private final ArrayDeque<List<float[]>> recentLandmarkFrames = new ArrayDeque<>();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private long lastAutomaticScanAttemptMs = 0L;
@@ -157,6 +158,7 @@ public final class MainActivity extends ComponentActivity {
     private double frontalNoseOffset = Double.NaN;
     private double firstTurnDelta = Double.NaN;
     private JSONObject scanViews = new JSONObject();
+    private JSONObject scanPoseMatrices = new JSONObject();
     private Button scanButton;
 
     @Override
@@ -471,7 +473,7 @@ public final class MainActivity extends ComponentActivity {
                     .setMinFacePresenceConfidence(0.55f)
                     .setMinTrackingConfidence(0.55f)
                     .setOutputFaceBlendshapes(false)
-                    .setOutputFacialTransformationMatrixes(false)
+                    .setOutputFacialTransformationMatrixes(true)
                     .setResultListener(this::onLandmarkerResult)
                     .setErrorListener(error -> runOnUiThread(() ->
                             statusText.setText("Error de seguimiento: " + error.getMessage())))
@@ -496,7 +498,13 @@ public final class MainActivity extends ComponentActivity {
             }
 
             List<List<NormalizedLandmark>> faces = result.faceLandmarks();
+            List<float[]> facialMatrices = result.facialTransformationMatrixes()
+                    .orElse(new ArrayList<>());
+            float[] poseMatrix = facialMatrices.isEmpty() ? null : facialMatrices.get(0);
+            latestFacePoseMatrix = isValidFacialPoseMatrix(poseMatrix)
+                    ? poseMatrix.clone() : null;
             if (faces == null || faces.isEmpty()) {
+                latestFacePoseMatrix = null;
                 runOnUiThread(() -> {
                     if (frameTransform.cameraRequestId != cameraRequestId.get()
                             || frameTransform.previewTransformVersion != previewTransformVersion.get()) return;
@@ -634,7 +642,9 @@ public final class MainActivity extends ComponentActivity {
         frontalNoseOffset = Double.NaN;
         firstTurnDelta = Double.NaN;
         scanViews = new JSONObject();
+        scanPoseMatrices = new JSONObject();
         latestFaceLandmarks = new ArrayList<>();
+        latestFacePoseMatrix = null;
         scanButton.setText("GUARDAR VISTA FRONTAL · MANUAL");
         detailCaptureButton.setEnabled(false);
         statusText.setText("Registro multivista 1/3 · cámara trasera. El sistema guardará automáticamente al detectar 5 fotogramas estables. También puedes tocar el botón para intentar guardar la vista.");
@@ -646,6 +656,12 @@ public final class MainActivity extends ComponentActivity {
         List<float[]> face = stableLandmarkSnapshot();
         if (face == null || face.size() < 455) {
             statusText.setText("Aún no hay 5 fotogramas estables. Mantén el rostro visible y quieto; todavía no se ha guardado esta vista.");
+            return;
+        }
+
+        float[] poseMatrix = latestFacePoseMatrix;
+        if (!isValidFacialPoseMatrix(poseMatrix)) {
+            statusText.setText("El modelo todavía no entregó una matriz facial 4×4 válida para esta vista. Mantén el rostro visible y vuelve a intentar; la vista no se guardó.");
             return;
         }
 
@@ -692,9 +708,13 @@ public final class MainActivity extends ComponentActivity {
                 xyz.put(point[2]);
                 points.put(xyz);
             }
+            JSONArray poseValues = new JSONArray();
+            for (float value : poseMatrix) poseValues.put(value);
             scanViews.put(names[scanStep], points);
+            scanPoseMatrices.put(names[scanStep], poseValues);
             scanStep++;
             latestFaceLandmarks = new ArrayList<>();
+            latestFacePoseMatrix = null;
             synchronized (recentLandmarkFrames) { recentLandmarkFrames.clear(); }
 
             if (scanStep == 1) {
@@ -809,10 +829,14 @@ public final class MainActivity extends ComponentActivity {
         measurements.put("turnDirectionsOpposite",
                 Double.isFinite(turnBOffsetDelta) && turnBOffsetDelta * firstTurnDelta < 0d ? 1d : 0d);
         measurements.put("scanIsMetric3d", 0d);
+        measurements.put("poseMatrixCount", scanPoseMatrices.length());
+        measurements.put("poseMatrixColumnMajor", 1d);
+        measurements.put("poseTransformCanonicalToObserved", 1d);
 
         JSONObject profile = new JSONObject();
         profile.put("views", scanViews);
         profile.put("measurements", measurements);
+        profile.put("poseMatrices", scanPoseMatrices);
         boolean saved = FacialProfileStore.save(this, profile);
         scanMode = false;
         mainHandler.removeCallbacks(scanProgressMonitor);
@@ -827,6 +851,19 @@ public final class MainActivity extends ComponentActivity {
     private double distance2d(JSONArray first, JSONArray second) throws JSONException {
         return Math.hypot(first.getDouble(0) - second.getDouble(0),
                 first.getDouble(1) - second.getDouble(1));
+    }
+
+    /**
+     * MediaPipe returns a 4x4 column-major transform from its canonical face
+     * model to the observed face. It is a pose transform, not a metric scan
+     * or a fused 3D reconstruction.
+     */
+    private boolean isValidFacialPoseMatrix(float[] matrix) {
+        if (matrix == null || matrix.length != 16) return false;
+        for (float value : matrix) {
+            if (!Float.isFinite(value)) return false;
+        }
+        return true;
     }
 
     private double noseOffsetJson(JSONArray face) throws JSONException {
