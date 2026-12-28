@@ -315,8 +315,8 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
             desc.append(String.format(java.util.Locale.US,
                 " Inicio: separación %.0f%% del ancho del ojo respecto a la zona de referencia.",
                 100*head));
-            if(VisagismMapping.lift(c)>=.035f) {
-                float peak=VisagismMapping.apex(c)[0];
+            if(VisagismMapping.lift(c,ref,plane)>=.035f) {
+                float peak=VisagismMapping.apex(c,ref.eye,plane)[0];
                 desc.append(String.format(java.util.Locale.US,
                     " Arco: %.0f%% del eje ocular (%s).",peak*100,
                     ref.irisUsable?"comparado con limbo y canto externo":"limbo no fiable; referencia lateral aproximada"));
@@ -338,6 +338,27 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
             desc.append(" Se busca equilibrio conservando la asimetría natural, sin reflejar una ceja sobre la otra.");
         }
         return desc.toString();
+    }
+
+    private String proposalChanges(ViewResult front,float[] offsets){
+        if(!BrowDesignHandoff.valid(offsets))return "";
+        VisagismMapping.Landmarks lm=photoLandmarks(front);
+        StringBuilder text=new StringBuilder("\nCambios estimados respecto a las bandas de contraste observadas:");
+        for(int side=0;side<2;side++){
+            VisagismDesign.Input observed=photoInput(front,lm,side,true);
+            if(observed==null)return "\nNo se pudo confirmar la evidencia de contraste para comparar ambos diseños.";
+            float[] target=java.util.Arrays.copyOfRange(offsets,side*10,side*10+10);
+            NaturalBrowContour before=observed.curve(observed.observed),after=observed.curve(target);
+            if(before==null||after==null)return "";
+            float w0=VisagismMapping.width(before),w1=VisagismMapping.width(after);
+            float change=w0>0?100*(w1-w0)/w0:0;
+            float max=0;
+            for(int i=0;i<10;i++)max=Math.max(max,Math.abs(target[i]-observed.observed[i]));
+            text.append(String.format(java.util.Locale.US,"\nCeja %s: grosor central %.1f%%; mayor cambio de borde %.1f%% del ancho ocular. ",
+                side==0?"A":"B",change,max*100));
+            text.append("Inicio y extremo conservados.");
+        }
+        return text.append("\nLas cifras describen la propuesta geométrica; no son porcentajes de vello ni una medida de atractivo.").toString();
     }
 
     private float[] estimateBrowProposal(ViewResult front) {
@@ -576,6 +597,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                         ? "PROPUESTA · Natural y conservadora\nSe conservan el nacimiento, la dirección del arco y la longitud de cada ceja. "
                           + "El diseño se calcula con referencias del inicio, arco lateral y cola, proporción facial y equilibrio bilateral. Solo se optimiza el grosor central dentro de zonas con evidencia de contraste; no se importa una plantilla. "
                           + individualRationale(result,proposedOffsets)
+                          + proposalChanges(result,proposedOffsets)
                           + "\nComprueba el resultado sobre el vello real: contraste no equivale a segmentación."
                         : "No hay una propuesta automática fiable: falta evidencia visual o alineación frontal. "
                           + "Se muestra únicamente la referencia anatómica medible. Prueba otra foto frontal con luz uniforme, sin sombras ni maquillaje."
@@ -586,14 +608,14 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                 if(proposedOffsets!=null) {
                     photoView.showProposal(proposedOffsets);
                     Button compare=new Button(this);
-                    compare.setText("Comparar con la referencia");
+                    compare.setText("Vista: propuesta · tocar para comparar");
                     compare.setAllCaps(false);
-                    compare.setSelected(true);
                     compare.setOnClickListener(v->{
-                        boolean show=!compare.isSelected();
-                        compare.setSelected(show);
-                        photoView.showProposal(show?proposedOffsets:null);
-                        compare.setText(show?"Comparar con la referencia":"Ver propuesta");
+                        int next=(photoView.viewMode()+1)%3;
+                        photoView.setViewMode(next);
+                        compare.setText(next==0?"Vista: propuesta · tocar para comparar":
+                            next==1?"Vista: referencia anatómica · tocar para comparar":
+                            "Vista: ambas · blanco actual, color propuesta");
                     });
                     resultList.addView(compare,new LinearLayout.LayoutParams(-1,dp(48)));
                 }
@@ -675,8 +697,8 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         });
 
         TextView liveNote = makeText(
-                "La propuesta aprobada se vuelve a proyectar en el eje local de cada ojo. "
-                + "No se ha validado aún el seguimiento 3D de vello bajo giros u oclusiones.",
+                "La propuesta aprobada intenta fijarse a triángulos de la malla de ambas cejas al alinearse de frente. "
+                + "Se vuelve a proyectar al girar y se oculta si no resulta evaluable. No es seguimiento 3D de vello validado.",
                 11, 0xFF91A8B8, false);
         liveNote.setPadding(0, dp(10), 0, 0);
         resultList.addView(liveNote);

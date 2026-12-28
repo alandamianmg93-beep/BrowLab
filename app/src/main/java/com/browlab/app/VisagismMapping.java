@@ -113,21 +113,49 @@ final class VisagismMapping {
     }
     static boolean valid(float[] x){return x!=null&&x.length>=2&&Float.isFinite(x[0])&&Float.isFinite(x[1]);}
 
-    /** Continuous highest upper-border point sampled along the actual cubic. */
-    static float[] apex(NaturalBrowContour c) {
-        float bestU=c.u[0],bestV=c.center[0]-c.radius[0];
+    /** Exact extremum of the upper cubic in the requested plane. The eye
+     * coordinate v alone does not measure height if the eye is tilted. */
+    static float[] apex(NaturalBrowContour c) {return apex(c,null,null);}
+    static float[] apex(NaturalBrowContour c,BrowReference eye,Plane plane) {
+        float wu=0,wv=1;
+        if(eye!=null&&plane!=null){
+            wu=(eye.projectX(1,0)*plane.vx+eye.projectY(1,0)*plane.vy)/eye.length;
+            wv=(eye.projectX(0,1)*plane.vx+eye.projectY(0,1)*plane.vy)/eye.length;
+        }
+        float[] best={c.u[0],c.center[0]-c.radius[0]};
+        double min=wu*best[0]+wv*best[1];
         for(int i=0;i<4;i++){
             float[] p=c.segment(i,true);
-            for(int j=1;j<=32;j++){
-                float t=j/32f,z=1-t;
-                float v=z*z*z*p[1]+3*z*z*t*p[3]+3*z*t*t*p[5]+t*t*t*p[7];
-                if(v<bestV){bestV=v;bestU=z*z*z*p[0]+3*z*z*t*p[2]+3*z*t*t*p[4]+t*t*t*p[6];}
+            double[] h=new double[4];
+            for(int j=0;j<4;j++)h[j]=wu*p[j*2]+wv*p[j*2+1];
+            double a=-h[0]+3*h[1]-3*h[2]+h[3],b=3*h[0]-6*h[1]+3*h[2],d=3*(h[1]-h[0]);
+            double[] candidates={0,1,Double.NaN,Double.NaN};
+            double A=3*a,B=2*b,C=d;
+            if(Math.abs(A)<1e-8){if(Math.abs(B)>1e-8)candidates[2]=-C/B;}
+            else {
+                double disc=B*B-4*A*C;
+                if(disc>=0){double root=Math.sqrt(disc);candidates[2]=(-B+root)/(2*A);candidates[3]=(-B-root)/(2*A);}
+            }
+            for(double t:candidates){
+                if(!Double.isFinite(t)||t<0||t>1)continue;
+                double z=1-t;
+                float u=(float)(z*z*z*p[0]+3*z*z*t*p[2]+3*z*t*t*p[4]+t*t*t*p[6]);
+                float v=(float)(z*z*z*p[1]+3*z*z*t*p[3]+3*z*t*t*p[5]+t*t*t*p[7]);
+                double height=wu*u+wv*v;
+                if(height<min){min=height;best[0]=u;best[1]=v;}
             }
         }
-        return new float[]{bestU,bestV};
+        return best;
     }
     static float lift(NaturalBrowContour c) {
         return Math.max(0,Math.min(c.center[0]-c.radius[0],c.center[4])-apex(c)[1]);
+    }
+    static float lift(NaturalBrowContour c,Side side,Plane plane){
+        if(side==null||plane==null)return lift(c);
+        float[] high=apex(c,side.eye,plane);
+        float head=plane.vertical(side.point(c.u[0],c.center[0]-c.radius[0]));
+        float tail=plane.vertical(side.point(c.u[4],c.center[4]));
+        return Math.max(0,Math.min(head,tail)-plane.vertical(side.point(high[0],high[1])))/side.eye.length;
     }
     static float width(NaturalBrowContour c) {
         return (c.radius[1]+c.radius[2]+c.radius[3])*2/3;

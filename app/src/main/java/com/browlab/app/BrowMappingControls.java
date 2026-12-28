@@ -38,7 +38,7 @@ final class BrowMappingControls {
     static void measures(Context context,BrowOverlayView view) {
         BrowConstruction.Result result=view.construction();
         if(result==null){
-            Toast.makeText(context,"Coloca el rostro de frente y muestra ambas cejas para medir.",Toast.LENGTH_LONG).show();
+            Toast.makeText(context,view.lockActive()?"Libera el diseño para medir el contorno anatómico de frente.":"Coloca el rostro de frente y muestra ambas cejas para medir.",Toast.LENGTH_LONG).show();
             return;
         }
         LinearLayout root=new LinearLayout(context);root.setOrientation(LinearLayout.VERTICAL);

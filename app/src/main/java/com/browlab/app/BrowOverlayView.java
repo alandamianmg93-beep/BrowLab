@@ -14,11 +14,16 @@ import java.util.Map;
 /** Shared photo and video renderer. Only the live view enables manual adjustments. */
 public class BrowOverlayView extends View {
     private final Paint line = stroke(.85f), halo = stroke(1.65f), ray = stroke(.65f);
+    private final Paint observedLine=stroke(1f);
     private final Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint rim = stroke(1f);
     private final Path path = new Path();
     private final PointF[][] sides = {new PointF[10], new PointF[10]};
     private final NaturalBrowContour[] outlines = new NaturalBrowContour[2];
+    private final NaturalBrowContour[] actual = new NaturalBrowContour[2];
+    private final BrowSurfaceLock[] locks=new BrowSurfaceLock[2];
+    private final BrowSurfaceLock.Projected[] projected=new BrowSurfaceLock.Projected[2];
+    private int visibleMask=BrowTrackingPose.BOTH, viewMode=0;
     private final BrowReference.Shape[] shapes = new BrowReference.Shape[2];
     private final BrowReference[] axes = new BrowReference[2];
     private Map<Integer, PointF> observed = java.util.Collections.emptyMap();
@@ -36,6 +41,7 @@ public class BrowOverlayView extends View {
     public BrowOverlayView(Context context) {
         super(context);
         setPalette(0xFF55E8F2, 0xFFFFFFFF);
+        observedLine.setColor(0xB0FFFFFF);
     }
 
     private Paint stroke(float width) {
@@ -48,7 +54,10 @@ public class BrowOverlayView extends View {
     }
 
     public void setFaceMappedToPreview(Map<Integer, PointF> face) {
-        observed = face;
+        setFaceMappedToPreview(face,BrowTrackingPose.BOTH);
+    }
+    void setFaceMappedToPreview(Map<Integer, PointF> face,int mask) {
+        observed = face;visibleMask=mask;
         construction=null;
         for (int side = 0; side < 2; side++) {
             PointF inner = face.get(BrowReference.INNER[side]);
@@ -63,7 +72,12 @@ public class BrowOverlayView extends View {
     private void rebuild(int side) {
         construction=null;
         shapes[side] = null;
-        outlines[side] = null;
+        outlines[side] = null;actual[side]=null;projected[side]=null;
+        if((visibleMask&(1<<side))==0)return;
+        if(!suspended&&locks[side]!=null){
+            projected[side]=locks[side].project(rawBrow(side));
+            if(projected[side]!=null&&!within(projected[side].perimeter))projected[side]=null;
+        }
         BrowReference basis = axes[side];
         if (basis == null || !basis.usable()) return;
         float[] xs = new float[10], ys = new float[10];
@@ -71,12 +85,14 @@ public class BrowOverlayView extends View {
         for (int i = 0; i < chain.length; i++) {
             PointF raw = observed.get(chain[i]);
             if (raw == null) return;
+            if(raw.x<0||raw.y<0||raw.x>=getWidth()||raw.y>=getHeight())return;
             xs[i] = raw.x;
             ys[i] = raw.y;
         }
         // Check the unedited observation first. Dragging cannot rescue an invalid detection.
         BrowReference.Shape shape = basis.inspect(xs, ys);
         if (shape == null) return;
+        actual[side]=NaturalBrowContour.fit(basis,xs,ys);
         boolean changed = false;
         for (int i = 0; i < chain.length; i++) {
             PointF offset = suspended ? null : edits.get(chain[i]);
@@ -95,26 +111,72 @@ public class BrowOverlayView extends View {
         }
     }
 
-    String referenceStatus() {
-        if (suspended) return "Ajustes en pausa · revisa en Controles";
-        if (!contours && !points && mappingGroups==0) return "Guías y puntos ocultos";
-        if (shapes[0] == null && shapes[1] == null) return "Cejas inciertas · vuelve al frente";
-        if (shapes[0] == null || shapes[1] == null) return "Solo una ceja evaluable · referencia";
-        if (!edits.isEmpty()) return "Ajuste manual · sin validar para depilar";
-        if (mappingGroups>0) {
-            VisagismMapping.Landmarks lm=index->{PointF p=observed.get(index);return p==null?null:new float[]{p.x,p.y};};
-            if (VisagismMapping.plane(lm,VisagismMapping.side(lm,0),VisagismMapping.side(lm,1))==null)
-                return "Contorno visible · visagismo bilateral requiere frente";
+    private boolean within(float[][] p){
+        for(float[] q:p)if(q[0]<0||q[1]<0||q[0]>=getWidth()||q[1]>=getHeight())return false;
+        return true;
+    }
+    private float[][] rawBrow(int side){
+        float[][] out=new float[10][];
+        for(int i=0;i<10;i++){
+            PointF p=observed.get(BrowReference.CHAINS[side][i]);
+            if(p==null)return null;
+            out[i]=new float[]{p.x,p.y};
         }
-        return editing ? "Edición activa · arrastra un punto" : "Contornos suaves · referencia anatómica";
+        return out;
+    }
+    boolean hasLock(){return locks[0]!=null||locks[1]!=null;}
+    boolean hasDesign(){return hasLock()||!edits.isEmpty();}
+    boolean lockActive(){return hasLock()&&!suspended;}
+    int viewMode(){return viewMode;}
+    void setViewMode(int value){viewMode=Math.max(0,Math.min(2,value));invalidate();}
+    boolean fixDesign(){
+        if(faded||visibleMask!=BrowTrackingPose.BOTH||suspended||shapes[0]==null||shapes[1]==null)return false;
+        VisagismMapping.Side a=VisagismMapping.side(landmarks(),0),b=VisagismMapping.side(landmarks(),1);
+        VisagismMapping.Plane plane=VisagismMapping.plane(landmarks(),a,b);
+        if(plane==null)return false;
+        BrowSurfaceLock first=BrowSurfaceLock.capture(rawBrow(0),a,outlines[0],plane);
+        BrowSurfaceLock second=BrowSurfaceLock.capture(rawBrow(1),b,outlines[1],plane);
+        if(first==null||second==null)return false;
+        finishDrag(false);editing=false;locks[0]=first;locks[1]=second;viewMode=0;
+        refresh();return true;
+    }
+    void unfixDesign(){
+        locks[0]=locks[1]=null;projected[0]=projected[1]=null;refresh();
+    }
+    private void refresh(){setFaceMappedToPreview(observed,visibleMask);}
+    String referenceStatus() {
+        if(suspended)return "Diseño en pausa · confirma el rostro en Controles";
+        if(!contours&&!points&&mappingGroups==0)return "Guías y puntos ocultos";
+        if(lockActive()){
+            boolean any=projected[0]!=null||projected[1]!=null;
+            if(!any)return "Diseño no alineado · vuelve al frente";
+            if(visibleMask!=BrowTrackingPose.BOTH)return "Perfil · diseño fijado en ceja visible (estimado)";
+            if(projected[0]==null||projected[1]==null)return "Diseño parcial · falta una ceja";
+            if(viewMode==1)return "Referencia anatómica · diseño fijado oculto";
+            return viewMode==2?"Blanco: actual · color: diseño fijado":"Diseño fijado · registro superficial estimado";
+        }
+        if(shapes[0]==null&&shapes[1]==null)return "Cejas inciertas · vuelve al frente";
+        if(visibleMask!=BrowTrackingPose.BOTH||shapes[0]==null||shapes[1]==null)
+            return "Perfil · referencia de la ceja visible, no bilateral";
+        if(!edits.isEmpty())return "Propuesta / ajuste · sin validar para depilar";
+        if(mappingGroups>0&&VisagismMapping.plane(landmarks(),VisagismMapping.side(landmarks(),0),VisagismMapping.side(landmarks(),1))==null)
+            return "Contorno visible · medidas bilaterales requieren frente";
+        return editing?"Edición activa · arrastra un punto":"Ceja actual · referencia anatómica estimada";
     }
 
+    /** Brief uncertainty: hide old pixels without losing the approved mesh
+     * attachments. A real tracking discontinuity still suspends the design. */
+    void hideUncertain(){
+        finishDrag(false);observed=java.util.Collections.emptyMap();construction=null;
+        shapes[0]=shapes[1]=null;projected[0]=projected[1]=null;invalidate();
+    }
     public void clearFace() {
         finishDrag(false);
-        if (!edits.isEmpty() || !history.isEmpty()) suspended = true;
+        if (hasDesign() || !history.isEmpty()) suspended = true;
         construction=null;
         observed = java.util.Collections.emptyMap();
         shapes[0] = shapes[1] = null;
+        projected[0]=projected[1]=null;
         invalidate();
     }
 
@@ -128,11 +190,11 @@ public class BrowOverlayView extends View {
         check = value;
         invalidate();
     }
-    void setEditing(boolean value) { finishDrag(false); editing = value; }
+    void setEditing(boolean value) { finishDrag(false); if(value&&hasLock())unfixDesign(); editing = value; }
     boolean hasSuspendedEdits() { return suspended; }
-    void resumeEdits() {
-        suspended = false;
-        setFaceMappedToPreview(observed);
+    boolean resumeEdits() {
+        if(faded||visibleMask!=BrowTrackingPose.BOTH||shapes[0]==null||shapes[1]==null)return false;
+        suspended = false;refresh();return true;
     }
     boolean isShowingContours(){return contours;}
     boolean isShowingPoints(){return points;}
@@ -149,7 +211,7 @@ public class BrowOverlayView extends View {
         return index->{PointF p=observed.get(index);return p==null?null:new float[]{p.x,p.y};};
     }
     BrowConstruction.Result construction(){
-        if(faded||shapes[0]==null||shapes[1]==null)return null;
+        if(faded||lockActive()||visibleMask!=BrowTrackingPose.BOTH||shapes[0]==null||shapes[1]==null)return null;
         if(construction==null)construction=BrowConstruction.compute(landmarks(),outlines,tailMode);
         return construction;
     }
@@ -168,9 +230,9 @@ public class BrowOverlayView extends View {
     }
 
     boolean applyReviewedProposal(float[] offsets) {
-        if (!BrowDesignHandoff.valid(offsets) || faded || observed.isEmpty()
+        if (!BrowDesignHandoff.valid(offsets) || faded || observed.isEmpty() || visibleMask!=BrowTrackingPose.BOTH
                 || shapes[0] == null || shapes[1] == null) return false;
-        finishDrag(false);
+        finishDrag(false);unfixDesign();
         Map<Integer, PointF> old = new HashMap<>(edits);
         boolean wasSuspended = suspended;
         edits.clear();
@@ -179,10 +241,10 @@ public class BrowOverlayView extends View {
             float offset=offsets[side*10+j];
             if (offset!=0) edits.put(BrowReference.CHAINS[side][j],new PointF(0,offset));
         }
-        setFaceMappedToPreview(observed);
+        refresh();
         if (shapes[0]==null || shapes[1]==null) {
             edits.clear(); edits.putAll(old); suspended=wasSuspended;
-            setFaceMappedToPreview(observed);
+            refresh();
             return false;
         }
         history.clear();
@@ -190,18 +252,18 @@ public class BrowOverlayView extends View {
     }
 
     void resetAdjustments() {
-        finishDrag(false);
+        finishDrag(false);locks[0]=locks[1]=null;projected[0]=projected[1]=null;viewMode=0;
         edits.clear();
         history.clear();
         suspended = false;
-        setFaceMappedToPreview(observed);
+        refresh();
     }
     void undo() {
-        finishDrag(false);
+        finishDrag(false);if(hasLock())unfixDesign();
         if (history.isEmpty() || suspended) return;
         edits.clear();
         edits.putAll(history.removeLast());
-        setFaceMappedToPreview(observed);
+        refresh();
     }
 
     @Override protected void onDraw(Canvas canvas) {
@@ -217,39 +279,97 @@ public class BrowOverlayView extends View {
             }
             return;
         }
-        if (!faded && mappingGroups>0) drawIndependentMapping(canvas);
-        for (int side = 0; side < 2; side++) {
-            BrowReference.Shape shape = shapes[side];
-            if (shape == null) continue;
-            PointF[] chain = sides[side];
-            if (contours) {
-                path.rewind();
-                buildOutline(path, axes[side], outlines[side]);
-                canvas.drawPath(path, halo);
-                canvas.drawPath(path, line);
+        if(!faded&&mappingGroups>0&&!lockActive())drawIndependentMapping(canvas);
+        if(!faded&&mappingGroups>0&&lockActive())drawFixedConstruction(canvas);
+        for(int side=0;side<2;side++){
+            if((visibleMask&(1<<side))==0)continue;
+            boolean design=hasDesign()&&!suspended;
+            boolean showActual=!design||viewMode!=0;
+            boolean showDesign=design&&viewMode!=1;
+            if(contours&&showActual&&actual[side]!=null){
+                path.rewind();buildOutline(path,axes[side],actual[side]);
+                canvas.drawPath(path,halo);canvas.drawPath(path,design?observedLine:line);
             }
-            if (points && !faded) {
-                if(editing) {
-                    // Raw draggable handles are distinct from the measured six
-                    // construction points, which lie on the rendered curve.
-                    for (int i=0; i<10; i++) {
-                        PointF p = chain[i];
-                        float radius = dp(shape.anchor(i) ? 2.8f : 1.5f);
-                        canvas.drawCircle(p.x,p.y,radius,dot);
-                        canvas.drawCircle(p.x,p.y,radius,rim);
+            // A fixed target never falls back to the instantaneous fitted shape
+            // when one attachment fails. The live measurement stays separate.
+            if(showDesign&&lockActive()&&projected[side]!=null){
+                if(contours){path.rewind();polygon(path,projected[side].perimeter);canvas.drawPath(path,halo);canvas.drawPath(path,line);}
+                if(!faded&&points)for(float[] p:projected[side].markers)marker(canvas,p,2.4f);
+            }else if(!lockActive()&&showDesign&&contours&&outlines[side]!=null){
+                path.rewind();buildOutline(path,axes[side],outlines[side]);canvas.drawPath(path,halo);canvas.drawPath(path,line);
+            }
+            if(!lockActive()&&shapes[side]!=null&&!faded&&(points||
+                    (visibleMask!=BrowTrackingPose.BOTH&&(mappingGroups&BrowConstruction.CROSSES)!=0))){
+                if(editing&&points){
+                    for(int i=0;i<10;i++){
+                        PointF p=sides[side][i];float radius=dp(shapes[side].anchor(i)?2.8f:1.5f);
+                        canvas.drawCircle(p.x,p.y,radius,dot);canvas.drawCircle(p.x,p.y,radius,rim);
                     }
-                } else {
-                    NaturalBrowContour c=outlines[side];
-                    if(c!=null) {
-                        float arch=VisagismMapping.apex(c)[0];
-                        float tail=c.u[0]+(c.u[4]-c.u[0])*.91f;
-                        for(float u:new float[]{c.u[0],arch,tail})
-                            for(boolean upper:new boolean[]{true,false}) {
-                                float v=BrowConstruction.edge(c,u,upper);
-                                marker(canvas,new float[]{axes[side].x+axes[side].projectX(u,v),
-                                        axes[side].y+axes[side].projectY(u,v)},2.4f);
-                            }
+                }else{
+                    NaturalBrowContour c=viewMode==1&&actual[side]!=null?actual[side]:outlines[side];
+                    if(c==null)continue;
+                    VisagismMapping.Plane plane=visibleMask==3?VisagismMapping.plane(landmarks(),
+                        VisagismMapping.side(landmarks(),0),VisagismMapping.side(landmarks(),1)):null;
+                    float arch=VisagismMapping.apex(c,axes[side],plane)[0],tail=c.u[0]+(c.u[4]-c.u[0])*.91f;
+                    float[][] m=new float[6][];int k=0;
+                    for(boolean upper:new boolean[]{true,false})for(float u:new float[]{c.u[0],arch,tail}){
+                        float v=BrowConstruction.edge(c,u,upper);
+                        m[k++]=new float[]{axes[side].x+axes[side].projectX(u,v),axes[side].y+axes[side].projectY(u,v)};
                     }
+                    if(visibleMask!=BrowTrackingPose.BOTH&&(mappingGroups&BrowConstruction.CROSSES)!=0)drawLocal(canvas,m);
+                    for(float[] p:m)marker(canvas,p,2.4f);
+                }
+            }
+        }
+    }
+    private static void polygon(Path path,float[][] points){
+        path.moveTo(points[0][0],points[0][1]);
+        for(int i=1;i<points.length;i++)path.lineTo(points[i][0],points[i][1]);path.close();
+    }
+    private void drawLocal(Canvas c,float[][] m){
+        for(int i:new int[]{0,1,3,4})canvas.drawLine(m[i][0],m[i][1],m[i+1][0],m[i+1][1],ray);
+        for(int i=0;i<3;i++)canvas.drawLine(m[i][0],m[i][1],m[i+3][0],m[i+3][1],ray);
+    }
+    private void drawFixedConstruction(Canvas canvas){
+        if(viewMode==1)return;
+        for(BrowSurfaceLock.Projected p:projected){
+            if(p==null)continue;
+            if((mappingGroups&BrowConstruction.CROSSES)!=0){drawLocal(canvas,p.markers);for(float[] q:p.markers)marker(canvas,q,1.8f);}
+            if((mappingGroups&BrowConstruction.INNER)!=0){
+                int edge=(p.perimeter.length-1)/9*4;
+                float[] last=null;
+                for(int i=0;i<=edge;i++){
+                    float[] q=BrowConstruction.mid(p.perimeter[i],p.perimeter[2*edge-i]);
+                    if(last!=null)canvas.drawLine(last[0],last[1],q[0],q[1],ray);last=q;
+                }
+            }
+        }
+        // Bilateral levels and X are based on the projected fixed anchors,
+        // not the independently refitted instant contour. Hide them in profile.
+        if(visibleMask==3&&projected[0]!=null&&projected[1]!=null){
+            VisagismMapping.Side a=VisagismMapping.side(landmarks(),0),b=VisagismMapping.side(landmarks(),1);
+            VisagismMapping.Plane plane=VisagismMapping.plane(landmarks(),a,b);
+            if(plane==null)return;
+            float[][] m=projected[0].markers,n=projected[1].markers;
+            if((mappingGroups&BrowConstruction.AXES)!=0){
+                BrowConstruction.Result ref=BrowConstruction.compute(landmarks(),actual,tailMode);
+                if(ref!=null)for(BrowConstruction.Segment q:ref.segments)
+                    if(q.group==BrowConstruction.AXES)canvas.drawLine(q.a[0],q.a[1],q.b[0],q.b[1],ray);
+            }
+            if((mappingGroups&BrowConstruction.LEVELS)!=0){
+                float from=Math.min(plane.horizontal(m[2]),plane.horizontal(n[2]));
+                float to=Math.max(plane.horizontal(m[2]),plane.horizontal(n[2]));
+                for(int k:new int[]{0,1,3}){
+                    float v=(plane.vertical(m[k])+plane.vertical(n[k]))*.5f;
+                    float[] l=plane.point(from,v),r=plane.point(to,v);
+                    canvas.drawLine(l[0],l[1],r[0],r[1],ray);
+                }
+            }
+            if((mappingGroups&BrowConstruction.CROSSES)!=0){
+                for(int k:new int[]{0,1}){
+                    canvas.drawLine(m[3][0],m[3][1],n[k][0],n[k][1],ray);
+                    canvas.drawLine(n[3][0],n[3][1],m[k][0],m[k][1],ray);
+                    marker(canvas,BrowConstruction.intersect(m[3],n[k],n[3],m[k]),1.8f);
                 }
             }
         }
@@ -314,7 +434,7 @@ public class BrowOverlayView extends View {
     }
 
     @Override public boolean onTouchEvent(MotionEvent event) {
-        if (!editing || check || faded || suspended || !points || observed.isEmpty()) return false;
+        if (!editing || check || faded || suspended || visibleMask!=3 || hasLock() || !points || observed.isEmpty()) return false;
         float x = event.getX(), y = event.getY();
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:

@@ -34,7 +34,7 @@ final class BrowRelaxationCheck {
                 }
                 NaturalBrowContour c=NaturalBrowContour.fit(e,x,y);
                 if(c==null)return null;
-                BrowConstruction.Points anchors=new BrowConstruction.Points(side[i],c);
+                BrowConstruction.Points anchors=new BrowConstruction.Points(side[i],c,p);
                 levels[i*3]=p.vertical(anchors.hl)/p.span;
                 levels[i*3+1]=p.vertical(anchors.hu)/p.span;
                 levels[i*3+2]=p.vertical(anchors.au)/p.span;

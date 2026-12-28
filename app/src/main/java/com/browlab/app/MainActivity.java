@@ -335,7 +335,9 @@ public final class MainActivity extends ComponentActivity {
                 new android.app.AlertDialog.Builder(this)
                         .setTitle("¿Retomar tus ajustes?")
                         .setMessage("Se perdió la continuidad del rostro. Comprueba que sea la misma persona.")
-                        .setPositiveButton("Retomar", (dialog, which) -> overlayView.resumeEdits())
+                        .setPositiveButton("Retomar", (dialog, which) -> {
+                            if(!overlayView.resumeEdits())android.widget.Toast.makeText(this,"Vuelve al frente para retomar el diseño.",android.widget.Toast.LENGTH_LONG).show();
+                        })
                         .setNegativeButton("Mantener en pausa", null).show();
                 return;
             }
@@ -357,6 +359,33 @@ public final class MainActivity extends ComponentActivity {
         undo.setOnClickListener(v -> overlayView.undo());
         adjustments.addView(undo,new LinearLayout.LayoutParams(0,dp(48),1));
         bottomPanel.addView(adjustments);
+        LinearLayout workRow=new LinearLayout(this);
+        Button fixButton=makeButton("FIJAR / LIBERAR DISEÑO");
+        fixButton.setOnClickListener(v->{
+            if(overlayView.hasLock()){
+                overlayView.unfixDesign();
+                android.widget.Toast.makeText(this,"Diseño liberado; vuelven las medidas del contorno actual.",android.widget.Toast.LENGTH_SHORT).show();
+            }else new android.app.AlertDialog.Builder(this)
+                .setTitle("¿Fijar el contorno visible?")
+                .setMessage("Se ancla el contorno a la malla de ambas cejas para proyectarlo durante giros. Fíjalo de frente y solo tras revisar qué quieres conservar. El registro sigue siendo estimado; no detecta pelos ni garantiza una depilación exacta.")
+                .setNegativeButton("Cancelar",null)
+                .setPositiveButton("Fijar",(d,w)->{
+                    if(overlayView.fixDesign()){
+                        edit.setSelected(false);edit.setText("EDITAR PUNTOS");
+                        setControlsExpanded(false);
+                        android.widget.Toast.makeText(this,"Diseño fijado; gira lentamente para revisarlo.",android.widget.Toast.LENGTH_SHORT).show();
+                    }else android.widget.Toast.makeText(this,"No se pudo fijar: centra el rostro de frente y deja ambas cejas visibles.",android.widget.Toast.LENGTH_LONG).show();
+                }).show();
+        });
+        workRow.addView(fixButton,new LinearLayout.LayoutParams(0,dp(49),1));
+        Button viewButton=makeButton("VISTA DE CONTORNO");
+        viewButton.setOnClickListener(v->new android.app.AlertDialog.Builder(this)
+                .setTitle("Qué contorno mostrar")
+                .setSingleChoiceItems(new String[]{"Diseño o referencia si no existe","Referencia anatómica actual","Ambos (actual en blanco)"},overlayView.viewMode(),(d,which)->{
+                    overlayView.setViewMode(which);d.dismiss();setControlsExpanded(false);
+                }).setNegativeButton("Cancelar",null).show());
+        workRow.addView(viewButton,new LinearLayout.LayoutParams(0,dp(49),1));
+        bottomPanel.addView(workRow);
 
         Button mappingButton=makeButton("VISAGISMO · CAPAS");
         mappingButton.setOnClickListener(v->BrowMappingControls.choose(this,overlayView,()->{
@@ -463,7 +492,7 @@ public final class MainActivity extends ComponentActivity {
         });
 
         TextView note = new TextView(this);
-        note.setText("Elige capas de visagismo y referencia de cola. Solo perímetro oculta las construcciones. Puntos muestra puntos medidos o controles de edición. Las medidas proyectadas no delimitan vello real.");
+        note.setText("Fija un diseño de frente y compara con la referencia actual. En perfil se proyecta solo la ceja visible; las medidas bilaterales requieren vista frontal. No delimita vello real.");
         note.setTextColor(0xFF8FA4B5);
         note.setTextSize(10);
         note.setGravity(Gravity.CENTER);
@@ -741,6 +770,7 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void resetTracking() {
+        lastGoodTime=0;
         relaxation.cancel();
         mainHandler.removeCallbacks(relaxationTimer);
         mainHandler.removeCallbacks(expireOverlay);
@@ -756,6 +786,16 @@ public final class MainActivity extends ComponentActivity {
         if (!scanMode) statusText.setText(message);
     }
 
+    private boolean briefLiveUncertainty(long now,String reason){
+        if(scanMode||lastGoodTime<=0||now-lastGoodTime>=LiveContinuity.MAX_AGE_MS)return false;
+        relaxation.discardUnstable();clearSamples();
+        overlayView.hideUncertain(); // never display stale cutting boundaries
+        mainHandler.removeCallbacks(expireOverlay);
+        mainHandler.postAtTime(expireOverlay,lastGoodTime+LiveContinuity.MAX_AGE_MS);
+        statusText.setText("Referencia en pausa · "+reason+" · diseño conservado");
+        return true;
+    }
+
     // The worker delivers a complete observation. Pose, scanner window, view
     // dimensions and displayed points only change together on the UI thread.
     private void presentFrame(PreviewTarget target, long captured, String info,
@@ -768,6 +808,7 @@ public final class MainActivity extends ComponentActivity {
         }
         diagnostic = info + "\nRetraso de análisis: " + (now - captured) + " ms";
         if (result.faceLandmarks().size() != 1) {
+            if(result.faceLandmarks().isEmpty()&&briefLiveUncertainty(now,"esperando señal"))return;
             clearSamples();
             relaxation.discardUnstable();
             if (result.faceLandmarks().isEmpty()
@@ -783,21 +824,38 @@ public final class MainActivity extends ComponentActivity {
             }
             return;
         }
-        String reason = previewAnchorRejectionReason(points);
-        if (reason != null) {
-            pauseFrame(target, "Guías en pausa · " + reason);
-            diagnostic = info + "\n" + reason;
-            return;
+        int mask=BrowTrackingPose.BOTH;
+        String reason=null;
+        PointF nose=points.get(1),a,b,left,right;
+        if(scanMode){
+            reason=previewAnchorRejectionReason(points);
+            a=points.get(234);b=points.get(454);left=points.get(33);right=points.get(263);
+        }else{
+            List<NormalizedLandmark> nativeFace=result.faceLandmarks().get(0);
+            float span=nativeFace.size()>263?Math.abs(nativeFace.get(33).x()-nativeFace.get(263).x()):Float.NaN;
+            mask=BrowTrackingPose.visible(index->{
+                PointF p=points.get(index);return p==null?null:new float[]{p.x,p.y};
+            },i->i<nativeFace.size()?nativeFace.get(i).z():Float.NaN,span);
+            if(mask==BrowTrackingPose.NONE)reason="ángulo o referencias de ceja no evaluables";
+            else reason=visibleBrowRejectionReason(points,mask);
+            // Face height and vertical axis remain meaningful under yaw.
+            // Unlike cheek width and both outer canthi, they do not collapse
+            // just because the far eye becomes foreshortened.
+            a=points.get(10);b=points.get(152);left=a;right=b;
         }
-        PointF nose = points.get(1), a = points.get(234), b = points.get(454);
-        PointF left = points.get(33), right = points.get(263);
-        LiveContinuity.State state = continuity.observe(captured, now, nose.x, nose.y,
-                (float) Math.hypot(b.x - a.x, b.y - a.y), left.x, left.y, right.x, right.y);
+        if(reason!=null||nose==null||a==null||b==null||left==null||right==null){
+            if(briefLiveUncertainty(now,reason==null?"referencias incompletas":reason))return;
+            pauseFrame(target,"Guías en pausa · "+(reason==null?"referencias incompletas":reason));
+            diagnostic=info+"\n"+reason;return;
+        }
+        LiveContinuity.State state=continuity.observe(captured,now,nose.x,nose.y,
+                (float)Math.hypot(b.x-a.x,b.y-a.y),left.x,left.y,right.x,right.y);
         if (state != LiveContinuity.State.TRACKING) {
+            if(state==LiveContinuity.State.CHECKING&&briefLiveUncertainty(now,"comprobando posición"))return;
             relaxation.discardUnstable();
             clearSamples();
             mainHandler.removeCallbacks(expireOverlay);
-            overlayView.clearFace();
+            lastGoodTime=0;overlayView.clearFace();
             if (!scanMode) statusText.setText("Comprobando posición…");
             return;
         }
@@ -816,17 +874,18 @@ public final class MainActivity extends ComponentActivity {
         mainHandler.removeCallbacks(expireOverlay);
         mainHandler.postAtTime(expireOverlay, captured + LiveContinuity.MAX_AGE_MS);
         overlayView.setFaded(false);
-        overlayView.setFaceMappedToPreview(points);
+        overlayView.setFaceMappedToPreview(points,mask);
         if (!scanMode && pendingReviewedProposal!=null) {
             if (now>proposalDeadline) {
                 pendingReviewedProposal=null;
                 android.widget.Toast.makeText(this,"No se pudo alinear la propuesta; vuelve a revisarla en la foto.",
                         android.widget.Toast.LENGTH_LONG).show();
-            } else if (overlayView.applyReviewedProposal(pendingReviewedProposal)) {
+            } else if (mask==BrowTrackingPose.BOTH && overlayView.applyReviewedProposal(pendingReviewedProposal)) {
                 pendingReviewedProposal=null;
+                if(!overlayView.fixDesign())android.widget.Toast.makeText(this,"Propuesta alineada pero no fijada: revisa de frente antes de usarla.",android.widget.Toast.LENGTH_LONG).show();
             }
         }
-        if (!scanMode && relaxation.active()) {
+        if (!scanMode && relaxation.active() && mask==BrowTrackingPose.BOTH) {
             observeRelaxation(points,now);
         } else if (!scanMode) statusText.setText(verifyAnchors
                 ? "Prueba · comprueba nariz y esquinas de los ojos"
@@ -878,6 +937,31 @@ public final class MainActivity extends ComponentActivity {
             mainHandler.removeCallbacks(relaxationTimer);signalRelaxation();
             statusText.setText("Comparación incompleta · vuelve a probar de frente");
         }
+    }
+
+    private String visibleBrowRejectionReason(Map<Integer,PointF> points,int mask){
+        if(previewView==null||previewView.getWidth()<=0||previewView.getHeight()<=0)return "visor no disponible";
+        for(int i:new int[]{1,10,152}){
+            PointF p=points.get(i);if(p==null||!Float.isFinite(p.x)||!Float.isFinite(p.y))return "eje facial incompleto";
+        }
+        PointF top=points.get(10),bottom=points.get(152);
+        float height=(float)Math.hypot(top.x-bottom.x,top.y-bottom.y);
+        if(height<dp(55)||height>previewView.getHeight()*2.2f)return "distancia facial no evaluable";
+        for(int s=0;s<2;s++){
+            if((mask&(1<<s))==0)continue;
+            int[] chain=BrowReference.CHAINS[s];
+            for(int i:chain){
+                PointF p=points.get(i);
+                if(p==null||!Float.isFinite(p.x)||!Float.isFinite(p.y)||p.x<0||p.y<0
+                    ||p.x>=previewView.getWidth()||p.y>=previewView.getHeight())return "ceja visible fuera del visor";
+            }
+            for(int i:new int[]{BrowReference.INNER[s],BrowReference.OUTER[s]}){
+                PointF p=points.get(i);
+                if(p==null||!Float.isFinite(p.x)||!Float.isFinite(p.y)||p.x<0||p.y<0
+                    ||p.x>=previewView.getWidth()||p.y>=previewView.getHeight())return "canto ocular fuera del visor";
+            }
+        }
+        return null;
     }
 
     private String previewAnchorRejectionReason(Map<Integer, PointF> points) {

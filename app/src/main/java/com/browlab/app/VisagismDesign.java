@@ -69,18 +69,22 @@ final class VisagismDesign {
         for(int s=0;s<2;s++){
             NaturalBrowContour now=c[s],base=original[s];
             VisagismMapping.Side ref=in[s].map;
-            float[] peak=VisagismMapping.apex(now);
+            float[] peak=VisagismMapping.apex(now,ref.eye,plane);
             // Prefer an outer arch, without forcing one onto a naturally flat brow.
-            if(VisagismMapping.lift(base)>.035f) {
+            if(VisagismMapping.lift(base,ref,plane)>.035f) {
                 float d=VisagismMapping.intervalDistance(peak[0],ref.archMin(plane,peak[1]),ref.archMax(plane,peak[1]));
                 cost+=(ref.irisUsable?.08f:.035f)*d*d;
             }
             // A long projected face may favour a slightly flatter line. The ratio
             // is advisory; never raise the brow or manufacture missing hairs.
             float flatten=Float.isFinite(plane.aspect)?Math.max(0,Math.min(.15f,(plane.aspect-1.35f)*.35f)):0;
-            float desired=VisagismMapping.lift(base)*(1-flatten);
-            float dl=VisagismMapping.lift(now)-desired;
+            float desired=VisagismMapping.lift(base,ref,plane)*(1-flatten);
+            float dl=VisagismMapping.lift(now,ref,plane)-desired;
             cost+=dl*dl*.35f;
+            // Encourage an even body without enforcing equal thickness through the taper.
+            float body=now.radius[1]-now.radius[2];
+            float widen=Math.max(0,now.radius[3]-now.radius[2]);
+            cost+=.12f*body*body+.08f*widen*widen;
             // Penalise sudden changes in the upper/lower tangent across the body.
             for(int j=1;j<4;j++) {
                 float a=(now.center[j]-now.center[j-1])/(now.u[j]-now.u[j-1]);
@@ -95,7 +99,7 @@ final class VisagismDesign {
         }
         // Soft matching in eye units, not forced reflection of the other side.
         float dw=VisagismMapping.width(c[0])-VisagismMapping.width(c[1]);
-        float dh=VisagismMapping.lift(c[0])-VisagismMapping.lift(c[1]);
+        float dh=VisagismMapping.lift(c[0],in[0].map,plane)-VisagismMapping.lift(c[1],in[1].map,plane);
         return cost+.10f*dw*dw+.08f*dh*dh;
     }
 }

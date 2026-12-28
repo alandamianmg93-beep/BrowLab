@@ -21,8 +21,8 @@ final class BrowConstruction {
     static final class Points {
         final float[] hu,hl,au,al,tu,tl,tip;
         final float headU,archU,tailU;
-        Points(VisagismMapping.Side side,NaturalBrowContour c){
-            headU=c.u[0]; archU=Math.max(headU,Math.min(c.u[4],VisagismMapping.apex(c)[0]));
+        Points(VisagismMapping.Side side,NaturalBrowContour c,VisagismMapping.Plane plane){
+            headU=c.u[0]; archU=Math.max(headU,Math.min(c.u[4],VisagismMapping.apex(c,side.eye,plane)[0]));
             tailU=headU+(c.u[4]-headU)*.91f;
             hu=at(side,c,headU,true);hl=at(side,c,headU,false);
             au=at(side,c,archU,true);al=at(side,c,archU,false);
@@ -124,7 +124,7 @@ final class BrowConstruction {
         VisagismMapping.Side[] refs={VisagismMapping.side(lm,0),VisagismMapping.side(lm,1)};
         VisagismMapping.Plane p=VisagismMapping.plane(lm,refs[0],refs[1]);
         if(p==null)return null;
-        Points[] a={new Points(refs[0],curves[0]),new Points(refs[1],curves[1])};
+        Points[] a={new Points(refs[0],curves[0],p),new Points(refs[1],curves[1],p)};
         List<Segment> lines=new ArrayList<>(100);
         float[] forehead=lm.get(10),lip=lm.get(0);
         float top=Math.min(p.vertical(a[0].au),p.vertical(a[1].au))-p.span*.08f;
