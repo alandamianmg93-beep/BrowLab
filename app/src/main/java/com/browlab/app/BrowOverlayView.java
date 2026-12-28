@@ -5,152 +5,274 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PointF;
+import android.graphics.DashPathEffect;
 import android.util.AttributeSet;
+import android.view.MotionEvent;
 import android.view.View;
 
 import java.util.HashMap;
 import java.util.Map;
 
-/** Draws a smoothed perimeter from MediaPipe eyebrow landmarks over the mirrored front preview. */
+/**
+ * Live eyebrow contour overlay. FaceMesh supplies anatomical contour landmarks;
+ * the user can fine-adjust them and paired points move symmetrically around the
+ * measured inner-eye axis. This is a geometric guide, not hair segmentation.
+ */
 public final class BrowOverlayView extends View {
-    // MediaPipe Face Mesh brow perimeter indices. They are facial guide points, not hair segmentation.
     private static final int[] BROW_A = {70, 63, 105, 66, 107, 55, 65, 52, 53, 46};
     private static final int[] BROW_B = {300, 293, 334, 296, 336, 285, 295, 282, 283, 276};
+    private static final int[][] PAIRS = {
+        {70,300},{63,293},{105,334},{66,296},{107,336},
+        {55,285},{65,295},{52,282},{53,283},{46,276}
+    };
 
-    private final Paint cyanPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint magentaPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint linePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pointPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint pointBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint pointBorder = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint anchorPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint visagismPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private Map<Integer, PointF> landmarks = new HashMap<>();
-    private int imageWidth = 640;
-    private int imageHeight = 480;
-    private int rotationDegrees = 0;
-    private boolean mirrored = true;
-    private boolean showContours = true;
-    private boolean showPoints = true;
-    private float strokeWidthDp = 1.45f;
+    private final Map<Integer, PointF> adjustmentOffsets = new HashMap<>();
+    private boolean showContours = true, showPoints = true, mirrored = true;
+    private float strokeWidthDp = 2.4f, symmetryAxisX = Float.NaN;
+    private int lineColor = 0xFF55E8F2, pointColor = 0xFFFFFFFF;
+    private int activePoint = -1;
+    private float downX, downY;
+    private OnPointAdjustedListener adjustmentListener;
+
+    public interface OnPointAdjustedListener { void onPointAdjusted(int index, float x, float y); }
 
     public BrowOverlayView(Context context) { super(context); init(); }
     public BrowOverlayView(Context context, AttributeSet attrs) { super(context, attrs); init(); }
 
     private void init() {
         setWillNotDraw(false);
-        cyanPaint.setStyle(Paint.Style.STROKE);
-        cyanPaint.setStrokeCap(Paint.Cap.ROUND);
-        cyanPaint.setStrokeJoin(Paint.Join.ROUND);
-        cyanPaint.setColor(0xFF55E8F2);
-
-        magentaPaint.setStyle(Paint.Style.STROKE);
-        magentaPaint.setStrokeCap(Paint.Cap.ROUND);
-        magentaPaint.setStrokeJoin(Paint.Join.ROUND);
-        magentaPaint.setColor(0xFFFF72D2);
-
-        fillPaint.setStyle(Paint.Style.FILL);
-        fillPaint.setColor(0x2855E8F2);
-
+        linePaint.setStyle(Paint.Style.STROKE);
+        linePaint.setStrokeCap(Paint.Cap.ROUND);
+        linePaint.setStrokeJoin(Paint.Join.ROUND);
+        glowPaint.setStyle(Paint.Style.STROKE);
+        glowPaint.setStrokeCap(Paint.Cap.ROUND);
+        glowPaint.setStrokeJoin(Paint.Join.ROUND);
         pointPaint.setStyle(Paint.Style.FILL);
-        pointPaint.setColor(0xFFFFFFFF);
-        pointBorderPaint.setStyle(Paint.Style.STROKE);
-        pointBorderPaint.setStrokeWidth(dp(0.8f));
-        pointBorderPaint.setColor(0xFF09131A);
-        updateStroke();
+        pointBorder.setStyle(Paint.Style.STROKE);
+        pointBorder.setStrokeWidth(dp(1.2f));
+        pointBorder.setColor(0xFF08121B);
+        anchorPaint.setStyle(Paint.Style.STROKE);
+        anchorPaint.setStrokeWidth(dp(1.5f));
+        anchorPaint.setColor(pointColor);
+        visagismPaint.setStyle(Paint.Style.STROKE);
+        visagismPaint.setStrokeWidth(dp(1.15f));
+        visagismPaint.setColor(0xCCFFD166);
+        visagismPaint.setPathEffect(new DashPathEffect(new float[]{dp(5), dp(4)}, 0));
+        updatePaints();
     }
 
     public void setFace(Map<Integer, PointF> points, int width, int height, int rotation, boolean isMirrored) {
-        landmarks = new HashMap<>(points);
-        imageWidth = width;
-        imageHeight = height;
-        rotationDegrees = rotation;
+        setFaceMappedToPreview(points);
         mirrored = isMirrored;
+    }
+
+    public void setFaceMappedToPreview(Map<Integer, PointF> points) {
+        landmarks = new HashMap<>(points);
+        PointF innerLeft = landmarks.get(133), innerRight = landmarks.get(362);
+        if (innerLeft != null && innerRight != null) {
+            symmetryAxisX = (innerLeft.x + innerRight.x) * 0.5f;
+            symmetrizeDetectedBrowPoints();
+        }
+        for (Map.Entry<Integer, PointF> entry : adjustmentOffsets.entrySet()) {
+            PointF base = landmarks.get(entry.getKey());
+            if (base != null) landmarks.put(entry.getKey(),
+                    new PointF(base.x + entry.getValue().x, base.y + entry.getValue().y));
+        }
         invalidate();
     }
 
-    public void clearFace() {
-        landmarks.clear();
-        invalidate();
-    }
-
-    public void setShowContours(boolean show) { showContours = show; invalidate(); }
-    public void setShowPoints(boolean show) { showPoints = show; invalidate(); }
-    public void setStrokeWidthDp(float width) { strokeWidthDp = width; updateStroke(); invalidate(); }
-
-    private void updateStroke() {
-        cyanPaint.setStrokeWidth(dp(strokeWidthDp));
-        magentaPaint.setStrokeWidth(dp(strokeWidthDp));
-    }
-
-    @Override
-    protected void onDraw(Canvas canvas) {
-        super.onDraw(canvas);
-        if (landmarks.isEmpty() || getWidth() == 0 || getHeight() == 0) return;
-        drawBrow(canvas, BROW_A, cyanPaint);
-        drawBrow(canvas, BROW_B, magentaPaint);
-    }
-
-    private void drawBrow(Canvas canvas, int[] indices, Paint outlinePaint) {
-        PointF[] points = new PointF[indices.length];
-        for (int i = 0; i < indices.length; i++) {
-            PointF source = landmarks.get(indices[i]);
-            if (source == null) return;
-            points[i] = mapPoint(source);
-        }
-
-        Path perimeter = smoothPath(points, true);
-        if (showContours) {
-            canvas.drawPath(perimeter, fillPaint);
-            canvas.drawPath(perimeter, outlinePaint);
-            // Stronger, separate upper/lower guide strokes for precise visual reading.
-            PointF[] upper = new PointF[5];
-            PointF[] lower = new PointF[5];
-            System.arraycopy(points, 0, upper, 0, 5);
-            System.arraycopy(points, 5, lower, 0, 5);
-            canvas.drawPath(smoothPath(upper, false), outlinePaint);
-            canvas.drawPath(smoothPath(lower, false), outlinePaint);
-        }
-        if (showPoints) {
-            float radius = dp(2.0f);
-            for (PointF point : points) {
-                canvas.drawCircle(point.x, point.y, radius + dp(0.6f), pointBorderPaint);
-                canvas.drawCircle(point.x, point.y, radius, pointPaint);
+    private void symmetrizeDetectedBrowPoints() {
+        if (!Float.isFinite(symmetryAxisX)) return;
+        for (int[] pair : PAIRS) {
+            PointF first = landmarks.get(pair[0]), second = landmarks.get(pair[1]);
+            if (first == null || second == null) continue;
+            float halfWidth = (Math.abs(first.x - symmetryAxisX)
+                    + Math.abs(second.x - symmetryAxisX)) * 0.5f;
+            float meanY = (first.y + second.y) * 0.5f;
+            if (first.x <= second.x) {
+                landmarks.put(pair[0], new PointF(symmetryAxisX - halfWidth, meanY));
+                landmarks.put(pair[1], new PointF(symmetryAxisX + halfWidth, meanY));
+            } else {
+                landmarks.put(pair[0], new PointF(symmetryAxisX + halfWidth, meanY));
+                landmarks.put(pair[1], new PointF(symmetryAxisX - halfWidth, meanY));
             }
         }
     }
 
-    private PointF mapPoint(PointF point) {
-        boolean quarterTurn = rotationDegrees == 90 || rotationDegrees == 270;
-        float orientedWidth = quarterTurn ? imageHeight : imageWidth;
-        float orientedHeight = quarterTurn ? imageWidth : imageHeight;
-        if (orientedWidth <= 0 || orientedHeight <= 0) return new PointF();
+    public void clearFace() { landmarks.clear(); invalidate(); }
+    public void setShowContours(boolean show) { showContours = show; invalidate(); }
+    public void setShowPoints(boolean show) { showPoints = show; invalidate(); }
+    public void setStrokeWidthDp(float width) { strokeWidthDp = Math.max(1f, Math.min(6f, width)); updatePaints(); invalidate(); }
 
-        float scale = Math.max(getWidth() / orientedWidth, getHeight() / orientedHeight);
-        float scaledWidth = orientedWidth * scale;
-        float scaledHeight = orientedHeight * scale;
-        float offsetX = (getWidth() - scaledWidth) * 0.5f;
-        float offsetY = (getHeight() - scaledHeight) * 0.5f;
-        float nx = mirrored ? 1f - point.x : point.x;
-        return new PointF(offsetX + nx * scaledWidth, offsetY + point.y * scaledHeight);
+    public void setPalette(int line, int points) {
+        lineColor = line; pointColor = points; updatePaints(); invalidate();
     }
 
-    private Path smoothPath(PointF[] points, boolean close) {
-        Path path = new Path();
-        if (points.length == 0) return path;
-        path.moveTo(points[0].x, points[0].y);
-        if (points.length == 1) return path;
-        for (int i = 1; i < points.length; i++) {
-            PointF previous = points[i - 1];
-            PointF current = points[i];
-            float midX = (previous.x + current.x) * 0.5f;
-            float midY = (previous.y + current.y) * 0.5f;
-            path.quadTo(previous.x, previous.y, midX, midY);
+    public void resetAdjustments() { adjustmentOffsets.clear(); invalidate(); }
+
+    private void updatePaints() {
+        linePaint.setColor(lineColor);
+        linePaint.setStrokeWidth(dp(strokeWidthDp));
+        glowPaint.setColor((lineColor & 0x00FFFFFF) | 0x55000000);
+        glowPaint.setStrokeWidth(dp(strokeWidthDp * 3.1f));
+        pointPaint.setColor(pointColor);
+        anchorPaint.setColor(pointColor);
+        visagismPaint.setColor((lineColor & 0x00FFFFFF) | 0xCC000000);
+    }
+
+    @Override protected void onDraw(Canvas canvas) {
+        super.onDraw(canvas);
+        if (landmarks.isEmpty()) return;
+        drawBrow(canvas, BROW_A, 98, 133, 33);
+        drawBrow(canvas, BROW_B, 327, 362, 263);
+        if (showContours) drawMidline(canvas);
+    }
+
+    private void drawBrow(Canvas canvas, int[] indices, int alaIndex, int innerEyeIndex, int outerEyeIndex) {
+        PointF[] points = new PointF[indices.length];
+        for (int i=0;i<indices.length;i++) {
+            PointF p = landmarks.get(indices[i]);
+            if (p == null) return;
+            points[i] = p;
         }
-        PointF last = points[points.length - 1];
-        path.lineTo(last.x, last.y);
-        if (close) path.close();
+        Path contour = smooth(points);
+        if (showContours) {
+            canvas.drawPath(contour, glowPaint);
+            canvas.drawPath(contour, linePaint);
+            drawVisagismLines(canvas, points, alaIndex, innerEyeIndex, outerEyeIndex);
+        }
+        if (showPoints) {
+            for (int i=0;i<points.length;i++) {
+                PointF p=points[i];
+                float radius=dp((i==0 || i==4 || i==9) ? 4.4f : 2.8f);
+                canvas.drawCircle(p.x,p.y,radius+dp(1.2f),pointBorder);
+                canvas.drawCircle(p.x,p.y,radius,pointPaint);
+            }
+        }
+    }
+
+    private void drawVisagismLines(Canvas canvas, PointF[] brow, int alaIndex,
+                                    int innerEyeIndex, int outerEyeIndex) {
+        PointF ala = landmarks.get(alaIndex);
+        PointF inner = landmarks.get(innerEyeIndex);
+        PointF outer = landmarks.get(outerEyeIndex);
+        if (ala == null || inner == null || outer == null || brow.length < 10) return;
+        // Classical brow mapping references: nasal wing -> inner canthus (start)
+        // and nasal wing -> outer canthus (tail). The arch is the upper contour apex.
+        PointF start = closestToGuide(brow, ala, inner);
+        PointF tail = closestToGuide(brow, ala, outer);
+        PointF arch = brow[0];
+        for (PointF candidate : brow) if (candidate.y < arch.y) arch = candidate;
+        canvas.drawLine(ala.x, ala.y, start.x, start.y, visagismPaint);
+        canvas.drawLine(ala.x, ala.y, tail.x, tail.y, visagismPaint);
+        Path designedBrow = new Path();
+        designedBrow.moveTo(start.x, start.y);
+        designedBrow.quadTo(arch.x, arch.y,
+                (arch.x + tail.x) * 0.5f, (arch.y + tail.y) * 0.5f);
+        designedBrow.quadTo(tail.x, tail.y, tail.x, tail.y);
+        canvas.drawPath(designedBrow, visagismPaint);
+        if (showPoints) {
+            canvas.drawCircle(start.x, start.y, dp(4.5f), anchorPaint);
+            canvas.drawCircle(arch.x, arch.y, dp(4.5f), anchorPaint);
+            canvas.drawCircle(tail.x, tail.y, dp(4.5f), anchorPaint);
+        }
+    }
+
+    private PointF closestToGuide(PointF[] contour, PointF a, PointF b) {
+        float vx = b.x - a.x, vy = b.y - a.y;
+        float length = (float) Math.hypot(vx, vy);
+        if (length < 1f) return contour[0];
+        PointF best = contour[0];
+        float bestDistance = Float.MAX_VALUE;
+        for (PointF p : contour) {
+            float distance = Math.abs(vy * p.x - vx * p.y + b.x * a.y - b.y * a.x) / length;
+            if (distance < bestDistance) { bestDistance = distance; best = p; }
+        }
+        return best;
+    }
+
+    private void drawMidline(Canvas canvas) {
+        PointF nose = landmarks.get(1);
+        PointF left = landmarks.get(133), right = landmarks.get(362);
+        if (nose == null || left == null || right == null) return;
+        float axis = (left.x + right.x) * 0.5f;
+        canvas.drawLine(axis, Math.min(nose.y, left.y) - dp(18),
+                axis, Math.max(left.y, right.y) + dp(16), visagismPaint);
+    }
+
+    private Path smooth(PointF[] p) {
+        Path path=new Path();
+        path.moveTo(p[0].x,p[0].y);
+        for(int i=1;i<p.length;i++){
+            PointF a=p[i-1],b=p[i];
+            path.quadTo(a.x,a.y,(a.x+b.x)*0.5f,(a.y+b.y)*0.5f);
+        }
+        path.lineTo(p[p.length-1].x,p[p.length-1].y);
         return path;
     }
 
-    private float dp(float value) {
-        return value * getResources().getDisplayMetrics().density;
+    @Override public boolean onTouchEvent(MotionEvent event) {
+        if (!showPoints || landmarks.isEmpty()) return false;
+        switch(event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                activePoint=findNearest(event.getX(),event.getY(),dp(28f));
+                downX=event.getX(); downY=event.getY();
+                return activePoint!=-1;
+            case MotionEvent.ACTION_MOVE:
+                if(activePoint!=-1) {
+                    PointF old=landmarks.get(activePoint);
+                    if(old!=null) {
+                        float dx=event.getX()-downX, dy=event.getY()-downY;
+                        PointF moved=new PointF(old.x+dx,old.y+dy);
+                        landmarks.put(activePoint,moved);
+                        PointF previousOffset=adjustmentOffsets.get(activePoint);
+                        if(previousOffset==null) previousOffset=new PointF(0f,0f);
+                        adjustmentOffsets.put(activePoint,new PointF(previousOffset.x+dx,previousOffset.y+dy));
+                        int paired=pairedIndex(activePoint);
+                        if(paired!=-1 && Float.isFinite(symmetryAxisX)) {
+                            PointF pairedBase=landmarks.get(paired);
+                            if(pairedBase!=null) landmarks.put(paired,new PointF(pairedBase.x-dx,pairedBase.y+dy));
+                            PointF pairedOffset=adjustmentOffsets.get(paired);
+                            if(pairedOffset==null) pairedOffset=new PointF(0f,0f);
+                            adjustmentOffsets.put(paired,new PointF(pairedOffset.x-dx,pairedOffset.y+dy));
+                        }
+                        downX=event.getX(); downY=event.getY();
+                        if(adjustmentListener!=null) adjustmentListener.onPointAdjusted(activePoint,moved.x,moved.y);
+                        invalidate();
+                    }
+                }
+                return true;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                boolean handled=activePoint!=-1; activePoint=-1;
+                performClick();
+                return handled;
+            default: return activePoint!=-1;
+        }
     }
+
+    @Override public boolean performClick(){ super.performClick(); return true; }
+
+    private int findNearest(float x,float y,float maxDistance) {
+        int best=-1; float bestD=maxDistance;
+        for(int index: BROW_A) {
+            float d=distance(landmarks.get(index),x,y);
+            if(d<bestD){bestD=d;best=index;}
+        }
+        for(int index: BROW_B) {
+            float d=distance(landmarks.get(index),x,y);
+            if(d<bestD){bestD=d;best=index;}
+        }
+        return best;
+    }
+    private float distance(PointF p,float x,float y){return p==null?Float.MAX_VALUE:(float)Math.hypot(p.x-x,p.y-y);}
+    private int pairedIndex(int index){for(int[] pair:PAIRS){if(pair[0]==index)return pair[1];if(pair[1]==index)return pair[0];}return -1;}
+    private float dp(float v){return v*getResources().getDisplayMetrics().density;}
 }
