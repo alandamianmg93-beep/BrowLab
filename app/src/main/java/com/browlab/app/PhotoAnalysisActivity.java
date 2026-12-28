@@ -14,8 +14,6 @@ import android.widget.TextView;
 
 import androidx.activity.ComponentActivity;
 
-import com.google.mediapipe.framework.image.BitmapImageBuilder;
-import com.google.mediapipe.framework.image.MPImage;
 import com.google.mediapipe.tasks.core.BaseOptions;
 import com.google.mediapipe.tasks.vision.core.RunningMode;
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker;
@@ -51,6 +49,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
     private int proposalTailMode=BrowConstruction.NASAL;
     private float proposalDynamic=Float.NaN;
     private boolean recalculating;
+    private String proposalBlockReason;
     private BrowPhotoOverlayView frontalPreview;
     private final List<Bitmap> ownedPreviewBitmaps = Collections.synchronizedList(new ArrayList<>());
 
@@ -63,6 +62,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         final float faceHeight;
         final float eyeDistance;
         final Bitmap previewBitmap;
+        final int correctedRotation;
         final FacialAnatomyAnalyzer.Result anatomy;
         final ImageQualityAssessor.Metrics imageQuality;
         final float noseOffset;
@@ -72,7 +72,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         final ImageQualityAssessor.Metrics browBQuality;
 
         ViewResult(String key, int landmarkCount, JSONArray points, JSONArray pose,
-                   float faceWidth, float faceHeight, float eyeDistance, Bitmap previewBitmap,
+                   float faceWidth, float faceHeight, float eyeDistance, Bitmap previewBitmap, int correctedRotation,
                    FacialAnatomyAnalyzer.Result anatomy,
                    ImageQualityAssessor.Metrics imageQuality, float noseOffset,
                    EyebrowRegionAssessor.Region browARegion,
@@ -87,6 +87,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
             this.faceHeight = faceHeight;
             this.eyeDistance = eyeDistance;
             this.previewBitmap = previewBitmap;
+            this.correctedRotation=correctedRotation;
             this.anatomy = anatomy;
             this.imageQuality = imageQuality;
             this.noseOffset = noseOffset;
@@ -164,25 +165,25 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
             for (int i = 0; i < uris.length; i++) {
                 if (destroyed || Thread.currentThread().isInterrupted()) return;
                 publishProgress("Analizando " + labels[i] + " (" + (i + 1) + "/3)…");
-                Bitmap bitmap = decodeAndScale(Uri.parse(uris[i]));
-                if (bitmap == null) throw new IllegalStateException(
+                Bitmap source = decodeAndScale(Uri.parse(uris[i]));
+                if (source == null) throw new IllegalStateException(
                         "No se pudo abrir la fotografía de " + labels[i] + ".");
+                UprightFacePhoto upright;
+                try {
+                    upright=UprightFacePhoto.detect(source,landmarker,labels[i]);
+                } catch(Exception error) {
+                    source.recycle();
+                    throw error;
+                }
+                Bitmap bitmap=upright.bitmap;
+                if(bitmap!=source)source.recycle();
                 synchronized (ownedPreviewBitmaps) {
                     if (destroyed) { bitmap.recycle(); return; }
                     ownedPreviewBitmaps.add(bitmap);
                 }
                 ImageQualityAssessor.Metrics imageQuality = assessImageQuality(bitmap);
                 try {
-                    // MPImage.close() owns its backing bitmap. Keep the original
-                    // for inspection and give the detector an independent copy.
-                    Bitmap detector = bitmap.copy(Bitmap.Config.ARGB_8888, false);
-                    MPImage mpImage = new BitmapImageBuilder(detector).build();
-                    FaceLandmarkerResult result;
-                    try {
-                        result = landmarker.detect(mpImage);
-                    } finally {
-                        mpImage.close();
-                    }
+                    FaceLandmarkerResult result=upright.result;
                     List<List<NormalizedLandmark>> faces = result.faceLandmarks();
                     if (faces == null || faces.isEmpty()) {
                         throw new IllegalStateException("No se detectó un rostro en " + labels[i]
@@ -237,7 +238,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                     }
                     results.add(new ViewResult(keys[i], face.size(), points, pose,
                             Math.max(0f, maxX - minX), Math.max(0f, maxY - minY), eyeDistance,
-                            bitmap, anatomy, imageQuality, noseOffset,
+                            bitmap, upright.clockwiseRotation, anatomy, imageQuality, noseOffset,
                             browARegion, browBRegion, browAQuality, browBQuality));
                 } finally {
                     // Retain the analysed pixels for the result overlay; release them in onDestroy.
@@ -246,15 +247,20 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
 
             JSONObject profile = buildProfile(results);
             if (destroyed || Thread.currentThread().isInterrupted()) return;
-            boolean consistent = ViewOrientationAssessor.classifyFront(results.get(0).noseOffset)
-                    == ViewOrientationAssessor.Classification.FRONT_CANDIDATE
-                    && ViewOrientationAssessor.profilesPointInOppositeImageDirections(
-                            results.get(1).noseOffset,results.get(2).noseOffset);
+            boolean frontOk=ViewOrientationAssessor.classifyFront(results.get(0).noseOffset)
+                    == ViewOrientationAssessor.Classification.FRONT_CANDIDATE;
+            boolean profilesOk=ViewOrientationAssessor.profilesPointInOppositeImageDirections(
+                    results.get(1).noseOffset,results.get(2).noseOffset);
+            boolean consistent=frontOk&&profilesOk;
+            String reason=!frontOk?"La vista frontal no supera la comprobación de posición de nariz y mejillas. Repite solo la frontal, mirando recto."
+                    :!profilesOk?"Los perfiles no muestran giros opuestos fiables. Revisa las dos vistas laterales; no hace falta cambiar la frontal."
+                    :"Las tres vistas superaron la comprobación inicial, pero falta evidencia local de contraste o geometría ocular para calcular un contorno fiable. Prueba una frontal con luz uniforme.";
             // Inconsistent candidate views can still be inspected independently.
             // They must not silently replace the previously saved facial profile.
             boolean saved = consistent && FacialProfileStore.save(this, profile);
             VisagismDesign.Plan candidate=consistent?estimateBrowProposal(results.get(0),BrowConstruction.NASAL,Float.NaN):null;
             runOnUiThread(() -> {
+                proposalBlockReason=reason;
                 proposedPlan=candidate;proposedOffsets=candidate==null?null:candidate.offsets.clone();
                 showResults(results,saved,consistent);
             });
@@ -376,8 +382,9 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
     }
     private String proposalText(ViewResult front){
         if(recalculating)return "Recalculando las referencias y el contorno…";
-        if(proposedPlan==null)return "No hay una propuesta automática evaluable: falta contraste suficiente o alineación frontal. "
-                +"Se muestra solo la referencia anatómica. Prueba otra foto frontal con luz uniforme."
+        if(proposedPlan==null)return "Aún no hay una propuesta automática. "
+                +(proposalBlockReason==null?"No se pudo evaluar el contorno.":proposalBlockReason)
+                +" Se muestra solo la referencia anatómica."
                 +individualRationale(front,null);
         return "PROPUESTA · Natural y conservadora\n"
                 +proposedPlan.after.measured()+" de 15 referencias evaluables. "
@@ -544,13 +551,22 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         progress.setVisibility(android.view.View.GONE);
         status.setText(saved
                 ? "Análisis facial completado. El perfil derivado quedó guardado localmente."
-                : !consistent ? "Revisa las vistas indicadas. Se muestran las observaciones; el perfil anterior se conserva."
+                : !consistent ? proposalBlockReason+" El perfil anterior se conserva."
                 : "Se detectaron las tres vistas, pero el perfil no superó la validación de almacenamiento.");
+        if(!consistent || proposedPlan==null){
+            Button retry=new Button(this);
+            retry.setText("Revisar fotografías");
+            retry.setAllCaps(false);
+            retry.setOnClickListener(v->finish());
+            resultList.addView(retry,new LinearLayout.LayoutParams(-1,dp(48)));
+        }
         String[] labels = {"Frontal", "Izquierda", "Derecha"};
         for (int i = 0; i < results.size(); i++) {
             ViewResult result = results.get(i);
             TextView item = makeText(labels[i] + "\n" + result.landmarkCount
-                    + " puntos faciales detectados\nAncho facial normalizado: "
+                    + " puntos faciales detectados"
+                    + (result.correctedRotation==0?"":"\nOrientación de foto corregida: "+result.correctedRotation+"° en sentido horario.")
+                    + "\nAncho facial normalizado: "
                     + String.format(java.util.Locale.US, "%.3f", result.faceWidth)
                     + "\nAltura facial normalizada: "
                     + String.format(java.util.Locale.US, "%.3f", result.faceHeight)
