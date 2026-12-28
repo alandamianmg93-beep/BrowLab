@@ -1,11 +1,10 @@
 package com.browlab.app;
 
 /**
- * Bounded cosmetic proposal optimisation on photo-observed central contrast
- * bands. No reference photo, template, or fixed beauty score. Candidate widths
- * can only shrink slightly inside the measured bands, never extend into
- * unobserved areas. Ends are deliberately unchanged (insufficient hair data).
- * The score is an engineering heuristic, not a validated attractiveness model.
+ * Bounded cosmetic proposal optimisation evaluated against the same 15
+ * construction references drawn in the visor. No reference photo or beauty
+ * score. Candidate changes are constrained to observed central contrast
+ * bands. Ends are unchanged without stronger evidence.
  */
 final class VisagismDesign {
     private VisagismDesign() {}
@@ -31,75 +30,122 @@ final class VisagismDesign {
         }
     }
 
-    static float[] optimise(Input a,Input b,VisagismMapping.Plane plane) {
-        if(a==null||b==null||plane==null||a.observed==null||b.observed==null) return null;
-        Input[] in={a,b};
-        float[][] result={a.observed.clone(),b.observed.clone()};
-        NaturalBrowContour[] original={a.curve(result[0]),b.curve(result[1])};
-        if(original[0]==null||original[1]==null)return null;
-        NaturalBrowContour[] current=original.clone();
-        // Search 12 independent edge adjustments, three small passes.
-        // Only move a central edge inwards, up to 8% of its observed band per edge.
-        float best=score(in,result,current,original,plane);
-        for(int pass=0;pass<3;pass++) for(int s=0;s<2;s++) for(int j=1;j<=3;j++) {
-            float limit=Math.min(.028f,in[s].bandWidth(j)*.08f);
-            if(limit<=0) continue;
-            for(int k:new int[]{j,9-j}) {
-                float dir=k==j?1:-1;
-                float previous=result[s][k];
-                float value=previous+dir*limit/3;
-                if(Math.abs(value-in[s].observed[k])>limit+.00001f || Math.abs(value)>.12f)continue;
-                result[s][k]=value;
-                NaturalBrowContour old=current[s],candidate=in[s].curve(result[s]);
-                if(candidate==null){result[s][k]=previous;continue;}
-                current[s]=candidate;
-                float next=score(in,result,current,original,plane);
-                if(next<best-1e-7f)best=next;
-                else { current[s]=old;result[s][k]=previous; }
-            }
+    static final class Plan {
+        final float[] offsets,observedOffsets;
+        final BrowDesignCriteria.Context context;
+        final BrowDesignCriteria.Assessment before,after;
+        final float initialCost,finalCost;
+        final int candidates;
+        Plan(float[] offsets,float[] observedOffsets,BrowDesignCriteria.Context ctx,BrowDesignCriteria.Assessment before,
+             BrowDesignCriteria.Assessment after,float start,float end,int candidates){
+            this.offsets=offsets.clone();this.observedOffsets=observedOffsets.clone();context=ctx;this.before=before;this.after=after;
+            initialCost=start;finalCost=end;this.candidates=candidates;
         }
-        float[] out=new float[20];
-        System.arraycopy(result[0],0,out,0,10); System.arraycopy(result[1],0,out,10,10);
-        return BrowDesignHandoff.valid(out)?out:null;
+        String audit(){return "Búsqueda determinista: "+candidates+" alternativas válidas evaluadas.\n"
+            +BrowDesignCriteria.report(context,before,after);}
     }
-
-    private static float score(Input[] in,float[][] off,NaturalBrowContour[] c,
-                               NaturalBrowContour[] original,VisagismMapping.Plane plane) {
-        float cost=0;
-        for(int s=0;s<2;s++){
-            NaturalBrowContour now=c[s],base=original[s];
-            VisagismMapping.Side ref=in[s].map;
-            float[] peak=VisagismMapping.apex(now,ref.eye,plane);
-            // Prefer an outer arch, without forcing one onto a naturally flat brow.
-            if(VisagismMapping.lift(base,ref,plane)>.035f) {
-                float d=VisagismMapping.intervalDistance(peak[0],ref.archMin(plane,peak[1]),ref.archMax(plane,peak[1]));
-                cost+=(ref.irisUsable?.08f:.035f)*d*d;
+    private static final class Candidate {
+        final float[] fraction,offsets;
+        final BrowDesignCriteria.Assessment assessment;
+        final float score;
+        Candidate(float[] f,float[] out,BrowDesignCriteria.Assessment a,float score){
+            fraction=f.clone();offsets=out;assessment=a;this.score=score;
+        }
+    }
+    private static final class Search {
+        final Input[] in;
+        final VisagismMapping.Plane plane;
+        final VisagismMapping.Side[] sides;
+        final float[] forehead,lip;
+        final int tailMode;
+        final float[] limits=new float[20];
+        final BrowDesignCriteria.Context context;
+        final BrowDesignCriteria.Assessment baseline;
+        int validCount;
+        Search(Input a,Input b,VisagismMapping.Plane p,float[] forehead,float[] lip,int tail,float dynamic){
+            in=new Input[]{a,b};plane=p;sides=new VisagismMapping.Side[]{a.map,b.map};
+            this.forehead=forehead;this.lip=lip;tailMode=tail;
+            for(int side=0;side<2;side++)for(int j=1;j<=3;j++){
+                float width=in[side].bandWidth(j);
+                float max=Float.isFinite(width)?Math.max(0,Math.min(.028f,width*.08f)):0;
+                limits[side*10+j]=limits[side*10+9-j]=max;
             }
-            // A long projected face may favour a slightly flatter line. The ratio
-            // is advisory; never raise the brow or manufacture missing hairs.
-            float flatten=Float.isFinite(plane.aspect)?Math.max(0,Math.min(.15f,(plane.aspect-1.35f)*.35f)):0;
-            float desired=VisagismMapping.lift(base,ref,plane)*(1-flatten);
-            float dl=VisagismMapping.lift(now,ref,plane)-desired;
-            cost+=dl*dl*.35f;
-            // Encourage an even body without enforcing equal thickness through the taper.
-            float body=now.radius[1]-now.radius[2];
-            float widen=Math.max(0,now.radius[3]-now.radius[2]);
-            cost+=.12f*body*body+.08f*widen*widen;
-            // Penalise sudden changes in the upper/lower tangent across the body.
-            for(int j=1;j<4;j++) {
-                float a=(now.center[j]-now.center[j-1])/(now.u[j]-now.u[j-1]);
-                float b=(now.center[j+1]-now.center[j])/(now.u[j+1]-now.u[j]);
-                float curvature=a-b;
-                cost+=.0025f*curvature*curvature;
+            NaturalBrowContour[] original={a.curve(a.observed),b.curve(b.observed)};
+            BrowConstruction.Result construction=BrowConstruction.compute(plane,sides,original,forehead,lip,tailMode);
+            context=BrowDesignCriteria.context(construction,lip,tailMode,dynamic);
+            baseline=BrowDesignCriteria.evaluate(context,construction);
+        }
+        Candidate evaluate(float[] fraction){
+            float[] offsets=new float[20];
+            float displacement=0;
+            for(int i=0;i<20;i++){
+                float f=fraction[i];if(!Float.isFinite(f)||f<0||f>1)return null;
+                int j=i%10;
+                float delta=f*limits[i]*(j<5?1:-1);
+                offsets[i]=in[i/10].observed[j]+delta;displacement+=delta*delta;
             }
-            for(int j=0;j<10;j++) {
-                float d=off[s][j]-in[s].observed[j];
-                cost+=d*d*.6f;
+            if(!BrowDesignHandoff.valid(offsets))return null;
+            NaturalBrowContour[] curves={in[0].curve(java.util.Arrays.copyOfRange(offsets,0,10)),
+                in[1].curve(java.util.Arrays.copyOfRange(offsets,10,20))};
+            BrowConstruction.Result result=BrowConstruction.compute(plane,sides,curves,forehead,lip,tailMode);
+            BrowDesignCriteria.Assessment measured=BrowDesignCriteria.evaluate(context,result);
+            float score=BrowDesignCriteria.score(context,measured,baseline)+.48f*displacement;
+            if(!Float.isFinite(score))return null;
+            validCount++;return new Candidate(fraction,offsets,measured,score);
+        }
+        Candidate move(Candidate best,int i,int j,float step){
+            if(limits[i]<=0||(j>=0&&limits[j]<=0))return best;
+            float[] v=best.fraction.clone();
+            v[i]=Math.max(0,Math.min(1,v[i]+step));
+            if(j>=0)v[j]=Math.max(0,Math.min(1,v[j]+step));
+            if(v[i]==best.fraction[i]&&(j<0||v[j]==best.fraction[j]))return best;
+            Candidate next=evaluate(v);
+            return next!=null&&next.score<best.score-1e-8f?next:best;
+        }
+    }
+    // Legacy pure geometry entry point retained for callers and tests. The
+    // photo path passes the actual Cupid landmark as well as the tail method.
+    static float[] optimise(Input a,Input b,VisagismMapping.Plane plane){
+        Plan p=plan(a,b,plane,null,null,BrowConstruction.NASAL,Float.NaN);
+        return p==null?null:p.offsets.clone();
+    }
+    static Plan plan(Input a,Input b,VisagismMapping.Landmarks lm,int tail,float dynamic){
+        if(a==null||b==null||lm==null)return null;
+        return plan(a,b,VisagismMapping.plane(lm,a.map,b.map),lm.get(10),lm.get(0),tail,dynamic);
+    }
+    private static Plan plan(Input a,Input b,VisagismMapping.Plane plane,float[] forehead,float[] lip,int tail,float dynamic){
+        if(a==null||b==null||plane==null||a.observed==null||b.observed==null
+            ||a.observed.length!=10||b.observed.length!=10)return null;
+        Search search=new Search(a,b,plane,forehead,lip,tail,dynamic);
+        if(search.baseline==null||!search.baseline.valid)return null;
+        Candidate start=search.evaluate(new float[20]);
+        if(start==null)return null;
+        Candidate best=start;
+        // Coarse-to-fine search in both directions, including paired moves:
+        // central width changes, corresponding stations on both brows and
+        // adjacent edges. All candidates remain inside measured bands.
+        for(float step:new float[]{.5f,.25f,.125f}){
+            for(int pass=0;pass<2;pass++){
+                for(int i=0;i<20;i++)if(search.limits[i]>0){
+                    best=search.move(best,i,-1,step);best=search.move(best,i,-1,-step);
+                }
+                for(int side=0;side<2;side++)for(int j=1;j<=3;j++){
+                    int i=side*10+j,k=side*10+9-j;
+                    best=search.move(best,i,k,step);best=search.move(best,i,k,-step);
+                    if(j<3){
+                        best=search.move(best,i,i+1,step);best=search.move(best,i,i+1,-step);
+                        best=search.move(best,k,k-1,step);best=search.move(best,k,k-1,-step);
+                    }
+                }
+                for(int i=1;i<=8;i++)if(search.limits[i]>0){
+                    best=search.move(best,i,i+10,step);best=search.move(best,i,i+10,-step);
+                }
             }
         }
-        // Soft matching in eye units, not forced reflection of the other side.
-        float dw=VisagismMapping.width(c[0])-VisagismMapping.width(c[1]);
-        float dh=VisagismMapping.lift(c[0],in[0].map,plane)-VisagismMapping.lift(c[1],in[1].map,plane);
-        return cost+.10f*dw*dw+.08f*dh*dh;
+        // Keep the contrast reference instead of presenting a numerically tiny
+        // improvement as a recommendation. This threshold is an engineering
+        // choice, not a validated perceptual threshold.
+        if(start.score-best.score<.000002f)best=start;
+        return new Plan(best.offsets,start.offsets,search.context,start.assessment,best.assessment,start.score,best.score,search.validCount);
     }
 }

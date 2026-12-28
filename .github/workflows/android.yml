@@ -116,11 +116,11 @@ jobs:
             echo "commit=$GITHUB_SHA"
             echo "variant=debug"
             echo "application_id=com.browlab.app.debug"
-            echo "version_code=9"
-            echo "version_name=0.4.4-debug"
+            echo "version_code=10"
+            echo "version_name=0.4.5-debug"
             echo "signing_mode=${BROWLAB_SIGNING_MODE:-unknown}"
             echo "certificate_sha256=$ACTUAL_CERT_SHA256"
-            echo "note=Projected surface-locked contours, independent lateral visibility and bounded cosmetic optimisation; no validated hair segmentation or removal guidance."
+            echo "note=Shared construction-driven fifteen-reference audit and bounded optimisation, with projected surface locks; no validated hair segmentation or removal guidance."
           } > app/build/outputs/apk/debug/BrowLab-build-info.txt
           python3 - <<'PYTEST' | tee -a app/build/outputs/apk/debug/BrowLab-build-info.txt
           import pathlib, xml.etree.ElementTree as ET

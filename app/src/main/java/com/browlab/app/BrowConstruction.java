@@ -43,7 +43,7 @@ final class BrowConstruction {
         Result(VisagismMapping.Plane plane,VisagismMapping.Side[] side,
                 NaturalBrowContour[] curve,Points[] points,List<Segment> lines,
                 float[] shortCross,float[] longCross){
-            this.plane=plane;this.side=side;this.curve=curve;this.points=points;
+            this.plane=plane;this.side=side.clone();this.curve=curve.clone();this.points=points;
             segments=lines;this.shortCross=shortCross;this.longCross=longCross;
             canthal=Math.abs(plane.horizontal(new float[]{side[0].eye.x,side[0].eye.y})-
                     plane.horizontal(new float[]{side[1].eye.x,side[1].eye.y}));
@@ -123,10 +123,15 @@ final class BrowConstruction {
         if(lm==null||curves==null||curves.length!=2||curves[0]==null||curves[1]==null)return null;
         VisagismMapping.Side[] refs={VisagismMapping.side(lm,0),VisagismMapping.side(lm,1)};
         VisagismMapping.Plane p=VisagismMapping.plane(lm,refs[0],refs[1]);
-        if(p==null)return null;
+        return compute(p,refs,curves,lm.get(10),lm.get(0),tailMode);
+    }
+    /** Same construction used by the renderer and the proposal evaluator. */
+    static Result compute(VisagismMapping.Plane p,VisagismMapping.Side[] refs,NaturalBrowContour[] curves,
+                          float[] forehead,float[] lip,int tailMode){
+        if(p==null||refs==null||refs.length!=2||refs[0]==null||refs[1]==null
+            ||curves==null||curves.length!=2||curves[0]==null||curves[1]==null)return null;
         Points[] a={new Points(refs[0],curves[0],p),new Points(refs[1],curves[1],p)};
         List<Segment> lines=new ArrayList<>(100);
-        float[] forehead=lm.get(10),lip=lm.get(0);
         float top=Math.min(p.vertical(a[0].au),p.vertical(a[1].au))-p.span*.08f;
         if(VisagismMapping.valid(forehead))top=Math.min(top,p.vertical(forehead));
         float bottom=VisagismMapping.valid(lip)?p.vertical(lip):

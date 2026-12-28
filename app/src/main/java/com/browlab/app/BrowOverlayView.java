@@ -24,6 +24,7 @@ public class BrowOverlayView extends View {
     private final BrowSurfaceLock[] locks=new BrowSurfaceLock[2];
     private final BrowSurfaceLock.Projected[] projected=new BrowSurfaceLock.Projected[2];
     private int visibleMask=BrowTrackingPose.BOTH, viewMode=0;
+    private float[] referenceOffsets; // photo-only contrast reference, never a hair mask
     private final BrowReference.Shape[] shapes = new BrowReference.Shape[2];
     private final BrowReference[] axes = new BrowReference[2];
     private Map<Integer, PointF> observed = java.util.Collections.emptyMap();
@@ -92,7 +93,11 @@ public class BrowOverlayView extends View {
         // Check the unedited observation first. Dragging cannot rescue an invalid detection.
         BrowReference.Shape shape = basis.inspect(xs, ys);
         if (shape == null) return;
-        actual[side]=NaturalBrowContour.fit(basis,xs,ys);
+        if(referenceOffsets!=null){
+            float[] ax=xs.clone(),ay=ys.clone();
+            for(int j=0;j<10;j++){float v=referenceOffsets[side*10+j];ax[j]+=basis.projectX(0,v);ay[j]+=basis.projectY(0,v);}
+            actual[side]=NaturalBrowContour.fit(basis,ax,ay);
+        }else actual[side]=NaturalBrowContour.fit(basis,xs,ys);
         boolean changed = false;
         for (int i = 0; i < chain.length; i++) {
             PointF offset = suspended ? null : edits.get(chain[i]);
@@ -128,7 +133,10 @@ public class BrowOverlayView extends View {
     boolean hasDesign(){return hasLock()||!edits.isEmpty();}
     boolean lockActive(){return hasLock()&&!suspended;}
     int viewMode(){return viewMode;}
-    void setViewMode(int value){viewMode=Math.max(0,Math.min(2,value));invalidate();}
+    void setViewMode(int value){viewMode=Math.max(0,Math.min(2,value));construction=null;invalidate();}
+    void setReferenceOffsets(float[] offsets){
+        referenceOffsets=BrowDesignHandoff.valid(offsets)?offsets.clone():null;refresh();
+    }
     boolean fixDesign(){
         if(faded||visibleMask!=BrowTrackingPose.BOTH||suspended||shapes[0]==null||shapes[1]==null)return false;
         VisagismMapping.Side a=VisagismMapping.side(landmarks(),0),b=VisagismMapping.side(landmarks(),1);
@@ -212,7 +220,7 @@ public class BrowOverlayView extends View {
     }
     BrowConstruction.Result construction(){
         if(faded||lockActive()||visibleMask!=BrowTrackingPose.BOTH||shapes[0]==null||shapes[1]==null)return null;
-        if(construction==null)construction=BrowConstruction.compute(landmarks(),outlines,tailMode);
+        if(construction==null)construction=BrowConstruction.compute(landmarks(),viewMode==1?actual:outlines,tailMode);
         return construction;
     }
     void setStrokeWidthDp(float value) {

@@ -84,6 +84,34 @@ final class BrowRelaxationCheck {
         for(int i=0;i<6;i++)if(Math.abs(a.levels[i]-b.levels[i])>.035f)return false;
         return true;
     }
+    // Short-lived, one-use session evidence. It is not a biometric identity
+    // match; both UI steps explicitly ask for the same person.
+    private static final long EVIDENCE_MS=10*60_000L;
+    private static float pendingVariation=Float.NaN;
+    private static long pendingAt=-1;
+    float variation(){
+        if(state!=State.DONE||open==null||closed==null)return Float.NaN;
+        float variation=0;
+        for(int i=0;i<3;i++){
+            float a=open.levels[i+3]-open.levels[i],b=closed.levels[i+3]-closed.levels[i];
+            variation=Math.max(variation,Math.abs(b-a));
+        }
+        return variation;
+    }
+    synchronized static boolean publishVariation(float value,long now){
+        if(!Float.isFinite(value)||value<0||now<0)return false;
+        pendingVariation=value;pendingAt=now;return true;
+    }
+    synchronized static boolean hasVariation(long now){
+        if(pendingAt<0||now<pendingAt||now-pendingAt>EVIDENCE_MS){
+            pendingVariation=Float.NaN;pendingAt=-1;
+        }
+        return Float.isFinite(pendingVariation);
+    }
+    synchronized static float consumeVariation(long now){
+        float value=hasVariation(now)?pendingVariation:Float.NaN;
+        pendingVariation=Float.NaN;pendingAt=-1;return value;
+    }
     String result(){
         if(state!=State.DONE||open==null||closed==null)return "Comparación incompleta.";
         StringBuilder out=new StringBuilder("Cambios de nivel (ojos cerrados respecto a abiertos, % de la separación de centros oculares):");

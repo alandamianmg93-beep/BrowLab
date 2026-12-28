@@ -47,6 +47,10 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
     private ProgressBar progress;
     private volatile boolean destroyed;
     private float[] proposedOffsets;
+    private VisagismDesign.Plan proposedPlan;
+    private int proposalTailMode=BrowConstruction.NASAL;
+    private float proposalDynamic=Float.NaN;
+    private boolean recalculating;
     private BrowPhotoOverlayView frontalPreview;
     private final List<Bitmap> ownedPreviewBitmaps = Collections.synchronizedList(new ArrayList<>());
 
@@ -249,8 +253,11 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
             // Inconsistent candidate views can still be inspected independently.
             // They must not silently replace the previously saved facial profile.
             boolean saved = consistent && FacialProfileStore.save(this, profile);
-            float[] candidate = consistent ? estimateBrowProposal(results.get(0)) : null;
-            runOnUiThread(() -> { proposedOffsets=candidate; showResults(results, saved, consistent); });
+            VisagismDesign.Plan candidate=consistent?estimateBrowProposal(results.get(0),BrowConstruction.NASAL,Float.NaN):null;
+            runOnUiThread(() -> {
+                proposedPlan=candidate;proposedOffsets=candidate==null?null:candidate.offsets.clone();
+                showResults(results,saved,consistent);
+            });
         } catch (Exception error) {
             showFailure(error.getMessage() == null ? "Ocurrió un error al analizar las fotografías." : error.getMessage());
         } finally {
@@ -361,11 +368,46 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         return text.append("\nLas cifras describen la propuesta geométrica; no son porcentajes de vello ni una medida de atractivo.").toString();
     }
 
-    private float[] estimateBrowProposal(ViewResult front) {
+    private VisagismDesign.Plan estimateBrowProposal(ViewResult front,int mode,float dynamic) {
         VisagismMapping.Landmarks lm=photoLandmarks(front);
         VisagismDesign.Input a=photoInput(front,lm,0,true),b=photoInput(front,lm,1,true);
         if(a==null||b==null)return null;
-        return VisagismDesign.optimise(a,b,VisagismMapping.plane(lm,a.map,b.map));
+        return VisagismDesign.plan(a,b,lm,mode,dynamic);
+    }
+    private String proposalText(ViewResult front){
+        if(recalculating)return "Recalculando las referencias y el contorno…";
+        if(proposedPlan==null)return "No hay una propuesta automática evaluable: falta contraste suficiente o alineación frontal. "
+                +"Se muestra solo la referencia anatómica. Prueba otra foto frontal con luz uniforme."
+                +individualRationale(front,null);
+        return "PROPUESTA · Natural y conservadora\n"
+                +proposedPlan.after.measured()+" de 15 referencias evaluables. "
+                +"El contorno se elige comparando las mismas construcciones que se muestran. No se ha copiado una plantilla. "
+                +"Se conserva el nacimiento y la cola sin evidencia de pelo suficiente. "
+                +"Consulta la auditoría para ver mejoras, discrepancias conservadas y límites."
+                +individualRationale(front,proposedOffsets)
+                +proposalChanges(front,proposedOffsets)
+                +"\nLas bandas de contraste son estimaciones, no segmentación de vello.";
+    }
+    private void recalculateProposal(ViewResult front,BrowPhotoOverlayView view,int mode,float dynamic,Runnable refresh){
+        if(recalculating||destroyed)return;
+        recalculating=true;proposalTailMode=mode;proposalDynamic=dynamic;
+        proposedPlan=null;proposedOffsets=null;
+        view.setReferenceOffsets(null);view.showProposal(null);
+        refresh.run();
+        analysisExecutor.execute(()->{
+            VisagismDesign.Plan plan;
+            try{plan=estimateBrowProposal(front,mode,dynamic);}catch(RuntimeException error){plan=null;}
+            final VisagismDesign.Plan ready=plan;
+            runOnUiThread(()->{
+                if(destroyed)return;
+                proposedPlan=ready;proposedOffsets=ready==null?null:ready.offsets.clone();
+                recalculating=false;
+                view.setReferenceOffsets(ready==null?null:ready.observedOffsets);
+                view.showProposal(proposedOffsets);
+                view.setViewMode(0);
+                refresh.run();
+            });
+        });
     }
 
     private Bitmap decodeAndScale(Uri uri) throws Exception {
@@ -593,32 +635,30 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
             imageParams.topMargin = dp(6);
             resultList.addView(imageFrame, imageParams);
             if (i==0) {
-                TextView rationale=makeText(proposedOffsets!=null
-                        ? "PROPUESTA · Natural y conservadora\nSe conservan el nacimiento, la dirección del arco y la longitud de cada ceja. "
-                          + "El diseño se calcula con referencias del inicio, arco lateral y cola, proporción facial y equilibrio bilateral. Solo se optimiza el grosor central dentro de zonas con evidencia de contraste; no se importa una plantilla. "
-                          + individualRationale(result,proposedOffsets)
-                          + proposalChanges(result,proposedOffsets)
-                          + "\nComprueba el resultado sobre el vello real: contraste no equivale a segmentación."
-                        : "No hay una propuesta automática fiable: falta evidencia visual o alineación frontal. "
-                          + "Se muestra únicamente la referencia anatómica medible. Prueba otra foto frontal con luz uniforme, sin sombras ni maquillaje."
-                          + individualRationale(result,null),
-                        13,0xFFD7E2EA,false);
+                TextView rationale=makeText(proposalText(result),13,0xFFD7E2EA,false);
                 rationale.setPadding(0,dp(12),0,dp(8));
                 resultList.addView(rationale);
-                if(proposedOffsets!=null) {
-                    photoView.showProposal(proposedOffsets);
-                    Button compare=new Button(this);
-                    compare.setText("Vista: propuesta · tocar para comparar");
-                    compare.setAllCaps(false);
-                    compare.setOnClickListener(v->{
-                        int next=(photoView.viewMode()+1)%3;
-                        photoView.setViewMode(next);
-                        compare.setText(next==0?"Vista: propuesta · tocar para comparar":
-                            next==1?"Vista: referencia anatómica · tocar para comparar":
-                            "Vista: ambas · blanco actual, color propuesta");
-                    });
-                    resultList.addView(compare,new LinearLayout.LayoutParams(-1,dp(48)));
-                }
+                photoView.setReferenceOffsets(proposedPlan==null?null:proposedPlan.observedOffsets);
+                if(proposedOffsets!=null)photoView.showProposal(proposedOffsets);
+                Button compare=new Button(this);
+                compare.setText("Vista: propuesta · tocar para comparar");
+                compare.setAllCaps(false);compare.setEnabled(proposedPlan!=null);
+                compare.setOnClickListener(v->{
+                    int next=(photoView.viewMode()+1)%3;
+                    photoView.setViewMode(next);
+                    compare.setText(next==0?"Vista: propuesta · tocar para comparar":
+                        next==1?"Vista: bandas observadas · tocar para comparar":
+                        "Vista: ambas · blanco observado, color propuesta");
+                });
+                resultList.addView(compare,new LinearLayout.LayoutParams(-1,dp(48)));
+                Button audit=new Button(this);audit.setText("Auditoría de las 15 referencias");audit.setAllCaps(false);
+                audit.setEnabled(proposedPlan!=null);
+                audit.setOnClickListener(v->{
+                    if(proposedPlan==null)return;
+                    new android.app.AlertDialog.Builder(this).setTitle("Por qué se eligió este diseño")
+                        .setMessage(proposedPlan.audit()).setPositiveButton("Cerrar",null).show();
+                });
+                resultList.addView(audit,new LinearLayout.LayoutParams(-1,dp(48)));
                 Button anatomyLines=new Button(this);
                 photoView.setMappingGroups(BrowConstruction.AXES|BrowConstruction.LEVELS);
                 anatomyLines.setText("Visagismo · capas");
@@ -630,8 +670,40 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                 resultList.addView(anatomyLines,new LinearLayout.LayoutParams(-1,dp(48)));
                 Button tailReference=new Button(this);
                 tailReference.setText("Referencia de cola");tailReference.setAllCaps(false);
-                tailReference.setOnClickListener(v->BrowMappingControls.tail(this,photoView,()->{}));
+                Button dynamicButton=new Button(this);
+                dynamicButton.setText("Incluir comparación de ojos");dynamicButton.setAllCaps(false);
+                dynamicButton.setEnabled(consistent);
+                Runnable refresh=()->{
+                    rationale.setText(proposalText(result));compare.setText("Vista: propuesta · tocar para comparar");
+                    compare.setEnabled(proposedPlan!=null&&!recalculating);audit.setEnabled(proposedPlan!=null&&!recalculating);
+                    tailReference.setEnabled(!recalculating);dynamicButton.setEnabled(consistent&&!recalculating);
+                    dynamicButton.setText(Float.isFinite(proposalDynamic)?"Quitar comparación de ojos":"Incluir comparación de ojos");
+                };
+                tailReference.setOnClickListener(v->BrowMappingControls.tail(this,photoView,()->{
+                    if(consistent&&photoView.tailMode()!=proposalTailMode)
+                        recalculateProposal(result,photoView,photoView.tailMode(),proposalDynamic,refresh);
+                }));
                 resultList.addView(tailReference,new LinearLayout.LayoutParams(-1,dp(48)));
+                dynamicButton.setOnClickListener(v->{
+                    if(Float.isFinite(proposalDynamic)){
+                        recalculateProposal(result,photoView,photoView.tailMode(),Float.NaN,refresh);return;
+                    }
+                    long now=android.os.SystemClock.uptimeMillis();
+                    if(!BrowRelaxationCheck.hasVariation(now)){
+                        new android.app.AlertDialog.Builder(this).setTitle("Comparación no disponible")
+                            .setMessage("En el visor, realiza Controles → Comparar ojos abiertos/cerrados y reserva el resultado. Luego analiza fotos del mismo rostro antes de diez minutos.")
+                            .setPositiveButton("Entendido",null).show();return;
+                    }
+                    new android.app.AlertDialog.Builder(this).setTitle("¿Es el mismo rostro?")
+                        .setMessage("La variabilidad reservada solo se puede aplicar si corresponde a la persona de estas fotos. Modera la simetría y no distingue hueso de músculo.")
+                        .setNegativeButton("Cancelar",null)
+                        .setPositiveButton("Confirmar",(d,w)->{
+                            float variation=BrowRelaxationCheck.consumeVariation(android.os.SystemClock.uptimeMillis());
+                            if(Float.isFinite(variation))recalculateProposal(result,photoView,photoView.tailMode(),variation,refresh);
+                            else android.widget.Toast.makeText(this,"La comparación expiró.",android.widget.Toast.LENGTH_SHORT).show();
+                        }).show();
+                });
+                resultList.addView(dynamicButton,new LinearLayout.LayoutParams(-1,dp(48)));
                 Button measurement=new Button(this);
                 measurement.setText("Medidas y escala");measurement.setAllCaps(false);
                 measurement.setOnClickListener(v->BrowMappingControls.measures(this,photoView));
@@ -663,7 +735,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         }
         TextView scope = makeText(
                 "Este resultado contiene referencias faciales y orientación estimada. "
-                + "La optimización usa geometría facial y contraste experimental; no es segmentación de vello validada, escala métrica ni una evaluación universal de belleza.",
+                + "El motor evalúa las construcciones y contraste experimental; no es segmentación de vello validada, escala métrica ni una evaluación universal de belleza.",
                 12, 0xFF91A8B8, false);
         scope.setPadding(0, dp(18), 0, 0);
         resultList.addView(scope);
@@ -686,6 +758,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         liveParams.topMargin = dp(20);
         resultList.addView(liveButton, liveParams);
         liveButton.setOnClickListener(v -> {
+            if(recalculating){android.widget.Toast.makeText(this,"Espera a que termine el cálculo.",android.widget.Toast.LENGTH_SHORT).show();return;}
             if (proposedOffsets!=null && frontalPreview!=null && frontalPreview.isProposalInstalled()) {
                 new android.app.AlertDialog.Builder(this)
                         .setTitle("¿Usar esta propuesta en el visor?")
@@ -705,7 +778,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
     }
 
     private void openLive(float[] offsets) {
-        BrowDesignHandoff.publish(offsets);
+        BrowDesignHandoff.publish(offsets,proposalTailMode);
         Intent intent=new Intent(this,MainActivity.class);
         intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
         startActivity(intent);

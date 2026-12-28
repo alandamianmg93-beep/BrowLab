@@ -164,7 +164,9 @@ public final class MainActivity extends ComponentActivity {
         getWindow().setStatusBarColor(Color.rgb(8, 11, 16));
         getWindow().setNavigationBarColor(Color.rgb(8, 11, 16));
         buildInterface();
-        pendingReviewedProposal=BrowDesignHandoff.consume();
+        BrowDesignHandoff.Reviewed reviewed=BrowDesignHandoff.take();
+        pendingReviewedProposal=reviewed==null?null:reviewed.offsets;
+        if(reviewed!=null)overlayView.setTailMode(reviewed.tailMode);
         proposalDeadline=SystemClock.uptimeMillis()+30_000L;
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
@@ -402,7 +404,10 @@ public final class MainActivity extends ComponentActivity {
         bottomPanel.addView(mappingButton,new LinearLayout.LayoutParams(-1,dp(44)));
         LinearLayout constructionRow=new LinearLayout(this);
         Button tailButton=makeButton("REFERENCIA DE COLA");
-        tailButton.setOnClickListener(v->BrowMappingControls.tail(this,overlayView,()->setControlsExpanded(false)));
+        tailButton.setOnClickListener(v->BrowMappingControls.tail(this,overlayView,()->{
+            if(overlayView.hasDesign())android.widget.Toast.makeText(this,"Referencia visual cambiada; vuelve al análisis de fotos para recalcular la propuesta.",android.widget.Toast.LENGTH_LONG).show();
+            setControlsExpanded(false);
+        }));
         constructionRow.addView(tailButton,new LinearLayout.LayoutParams(0,dp(44),1));
         Button measureButton=makeButton("MEDIDAS Y ESCALA");
         measureButton.setOnClickListener(v->BrowMappingControls.measures(this,overlayView));
@@ -534,7 +539,7 @@ public final class MainActivity extends ComponentActivity {
         root.addView(controlsToggleButton, toggleParams);
 
         // Keep the primary image-analysis workflow visible without opening controls.
-        primaryAnalysisButton = makeButton("Analizar fotos o vídeo");
+        primaryAnalysisButton = makeButton("Diseñar con fotos o vídeo");
         primaryAnalysisButton.setTextSize(12);
         primaryAnalysisButton.setTypeface(null, android.graphics.Typeface.BOLD);
         primaryAnalysisButton.setTextColor(Color.rgb(4, 17, 25));
@@ -681,10 +686,11 @@ public final class MainActivity extends ComponentActivity {
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        float[] reviewed=BrowDesignHandoff.consume();
+        BrowDesignHandoff.Reviewed reviewed=BrowDesignHandoff.take();
         if(reviewed!=null) {
             overlayView.resetAdjustments();
-            pendingReviewedProposal=reviewed;
+            overlayView.setTailMode(reviewed.tailMode);
+            pendingReviewedProposal=reviewed.offsets;
             proposalDeadline=SystemClock.uptimeMillis()+30_000L;
         }
     }
@@ -931,8 +937,14 @@ public final class MainActivity extends ComponentActivity {
         }else if(state==BrowRelaxationCheck.State.OPEN)statusText.setText("Comparación · ojos abiertos, frente relajada");
         else if(state==BrowRelaxationCheck.State.DONE){
             mainHandler.removeCallbacks(relaxationTimer);signalRelaxation();
+            float variation=relaxation.variation();
             new android.app.AlertDialog.Builder(this).setTitle("Comparación abierta / cerrada")
-                    .setMessage(relaxation.result()).setPositiveButton("Cerrar",null).show();
+                    .setMessage(relaxation.result()+"\n\nPuedes reservar esta variabilidad para el próximo análisis de fotos del MISMO rostro en los siguientes diez minutos. Solo modera el peso de la simetría, no modifica el diseño por sí sola.")
+                    .setNegativeButton("Cerrar",null)
+                    .setPositiveButton("Reservar para análisis",(d,w)->{
+                        if(BrowRelaxationCheck.publishVariation(variation,SystemClock.uptimeMillis()))
+                            android.widget.Toast.makeText(this,"Comparación reservada para el mismo rostro.",android.widget.Toast.LENGTH_SHORT).show();
+                    }).show();
         }else if(state==BrowRelaxationCheck.State.EXPIRED){
             mainHandler.removeCallbacks(relaxationTimer);signalRelaxation();
             statusText.setText("Comparación incompleta · vuelve a probar de frente");
