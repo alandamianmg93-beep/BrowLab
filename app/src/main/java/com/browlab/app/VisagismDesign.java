@@ -36,13 +36,14 @@ final class VisagismDesign {
         final BrowDesignCriteria.Assessment before,after;
         final float initialCost,finalCost;
         final int candidates;
+        final boolean contrastSupported;
         Plan(float[] offsets,float[] observedOffsets,BrowDesignCriteria.Context ctx,BrowDesignCriteria.Assessment before,
-             BrowDesignCriteria.Assessment after,float start,float end,int candidates){
+             BrowDesignCriteria.Assessment after,float start,float end,int candidates,boolean contrastSupported){
             this.offsets=offsets.clone();this.observedOffsets=observedOffsets.clone();context=ctx;this.before=before;this.after=after;
-            initialCost=start;finalCost=end;this.candidates=candidates;
+            initialCost=start;finalCost=end;this.candidates=candidates;this.contrastSupported=contrastSupported;
         }
         String audit(){return "Búsqueda determinista: "+candidates+" alternativas válidas evaluadas.\n"
-            +BrowDesignCriteria.report(context,before,after);}
+            +BrowDesignCriteria.report(context,before,after,contrastSupported);}
     }
     private static final class Candidate {
         final float[] fraction,offsets;
@@ -106,14 +107,21 @@ final class VisagismDesign {
     // Legacy pure geometry entry point retained for callers and tests. The
     // photo path passes the actual Cupid landmark as well as the tail method.
     static float[] optimise(Input a,Input b,VisagismMapping.Plane plane){
-        Plan p=plan(a,b,plane,null,null,BrowConstruction.NASAL,Float.NaN);
+        Plan p=plan(a,b,plane,null,null,BrowConstruction.NASAL,Float.NaN,true);
         return p==null?null:p.offsets.clone();
     }
     static Plan plan(Input a,Input b,VisagismMapping.Landmarks lm,int tail,float dynamic){
         if(a==null||b==null||lm==null)return null;
-        return plan(a,b,VisagismMapping.plane(lm,a.map,b.map),lm.get(10),lm.get(0),tail,dynamic);
+        return plan(a,b,VisagismMapping.plane(lm,a.map,b.map),lm.get(10),lm.get(0),tail,dynamic,true);
     }
-    private static Plan plan(Input a,Input b,VisagismMapping.Plane plane,float[] forehead,float[] lip,int tail,float dynamic){
+    /** An explicitly separate, photo-only geometric simulation. No observed
+     * hair band is inferred: the optimizer starts from model landmarks. */
+    static Plan geometryPreview(Input a,Input b,VisagismMapping.Landmarks lm,int tail,float dynamic){
+        if(a==null||b==null||lm==null)return null;
+        Input ga=new Input(a.map,a.x,a.y,new float[10]),gb=new Input(b.map,b.x,b.y,new float[10]);
+        return plan(ga,gb,VisagismMapping.plane(lm,ga.map,gb.map),lm.get(10),lm.get(0),tail,dynamic,false);
+    }
+    private static Plan plan(Input a,Input b,VisagismMapping.Plane plane,float[] forehead,float[] lip,int tail,float dynamic,boolean contrastSupported){
         if(a==null||b==null||plane==null||a.observed==null||b.observed==null
             ||a.observed.length!=10||b.observed.length!=10)return null;
         Search search=new Search(a,b,plane,forehead,lip,tail,dynamic);
@@ -146,6 +154,6 @@ final class VisagismDesign {
         // improvement as a recommendation. This threshold is an engineering
         // choice, not a validated perceptual threshold.
         if(start.score-best.score<.000002f)best=start;
-        return new Plan(best.offsets,start.offsets,search.context,start.assessment,best.assessment,start.score,best.score,search.validCount);
+        return new Plan(best.offsets,start.offsets,search.context,start.assessment,best.assessment,start.score,best.score,search.validCount,contrastSupported);
     }
 }

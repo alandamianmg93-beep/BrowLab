@@ -44,6 +44,20 @@ public class BrowDesignCriteriaTest {
         VisagismDesign.Plan repeated=VisagismDesign.plan(a,b,i->p[i],BrowConstruction.BOTH,Float.NaN);
         for(int i=0;i<20;i++)assertEquals(plan.offsets[i],repeated.offsets[i],.000001);
     }
+    @Test public void geometricPreviewUsesLandmarksAndDoesNotClaimContrast(){
+        float[][] p=BrowConstructionTest.face();
+        for(int j:BrowReference.CHAINS[1])p[j][1]+=6;
+        float[] offsets=new float[10];offsets[2]=.06f;
+        VisagismDesign.Input a=input(p,0,offsets),b=input(p,1,offsets);
+        VisagismDesign.Plan plan=VisagismDesign.geometryPreview(a,b,i->p[i],BrowConstruction.NASAL,Float.NaN);
+        assertNotNull(plan);assertFalse(plan.contrastSupported);
+        for(float x:plan.observedOffsets)assertEquals(0,x,.00001);
+        assertTrue(plan.audit().contains("referencia anatómica estimada"));
+        assertFalse(plan.audit().contains("bandas observadas"));
+        assertFalse(PhotoDesignPolicy.canTransfer(true,plan.contrastSupported));
+        assertTrue(plan.after.valid);
+        assertTrue(plan.candidates>12);
+    }
     @Test public void everyMeasuredStaticCriterionAffectsSelection(){
         float[][] p=BrowConstructionTest.face();BrowConstruction.Result r=BrowConstructionTest.compute(p,BrowConstruction.BOTH);
         BrowDesignCriteria.Context c=BrowDesignCriteria.context(r,p[0],BrowConstruction.BOTH,Float.NaN);

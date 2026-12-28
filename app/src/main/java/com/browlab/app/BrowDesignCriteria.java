@@ -183,9 +183,11 @@ final class BrowDesignCriteria {
         return cost;
     }
     static String tailLabel(int x){return x==BrowConstruction.NASAL?"ala nasal":x==BrowConstruction.CUPID?"labio superior":"no evaluable";}
-    static String report(Context c,Assessment before,Assessment after){
+    static String report(Context c,Assessment before,Assessment after,boolean contrastSupported){
         StringBuilder s=new StringBuilder("AUDITORÍA DE LAS 15 REFERENCIAS\n");
-        s.append("Comparación: bandas observadas → propuesta. Índices normalizados de discrepancia; menores valores indican menos discrepancia geométrica, no mayor belleza.\n");
+        s.append(contrastSupported?"Comparación: bandas observadas → propuesta. ":
+                "Comparación: referencia anatómica estimada → simulación geométrica. No se midió el contorno del vello. Solo vista previa. ");
+        s.append("Índices normalizados de discrepancia; menores valores indican menos discrepancia geométrica, no mayor belleza.\n");
         for(int i=0;i<COUNT;i++){
             s.append(i+1).append(". ").append(NAMES[i]).append(": ");
             float a=before.deviation[i],b=after.deviation[i];

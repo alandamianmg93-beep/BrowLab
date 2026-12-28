@@ -46,6 +46,9 @@ public final class BrowPhotoOverlayView extends BrowOverlayView {
         remap();
     }
     boolean isProposalInstalled() { return proposalInstalled; }
+    // A valid zero-offset solution is still a reviewed candidate. This keeps
+    // the three comparison modes correctly labelled when no change improves it.
+    @Override boolean hasDesign() { return proposalInstalled||super.hasDesign(); }
 
     @Override public boolean onTouchEvent(android.view.MotionEvent event) {
         if (event.getActionMasked() == android.view.MotionEvent.ACTION_UP) performClick();

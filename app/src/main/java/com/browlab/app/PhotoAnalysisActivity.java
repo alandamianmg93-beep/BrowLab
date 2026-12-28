@@ -50,6 +50,8 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
     private float proposalDynamic=Float.NaN;
     private boolean recalculating;
     private String proposalBlockReason;
+    private boolean frontEligible;
+    private Button liveAction;
     private BrowPhotoOverlayView frontalPreview;
     private final List<Bitmap> ownedPreviewBitmaps = Collections.synchronizedList(new ArrayList<>());
 
@@ -251,16 +253,18 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                     == ViewOrientationAssessor.Classification.FRONT_CANDIDATE;
             boolean profilesOk=ViewOrientationAssessor.profilesPointInOppositeImageDirections(
                     results.get(1).noseOffset,results.get(2).noseOffset);
-            boolean consistent=frontOk&&profilesOk;
+            boolean consistent=PhotoDesignPolicy.canSaveProfile(frontOk,profilesOk);
             String reason=!frontOk?"La vista frontal no supera la comprobación de posición de nariz y mejillas. Repite solo la frontal, mirando recto."
-                    :!profilesOk?"Los perfiles no muestran giros opuestos fiables. Revisa las dos vistas laterales; no hace falta cambiar la frontal."
-                    :"Las tres vistas superaron la comprobación inicial, pero falta evidencia local de contraste o geometría ocular para calcular un contorno fiable. Prueba una frontal con luz uniforme.";
+                    :"La geometría ocular o el contorno no son evaluables de forma fiable. Revisa solo la frontal, con luz uniforme y ambas cejas visibles.";
             // Inconsistent candidate views can still be inspected independently.
             // They must not silently replace the previously saved facial profile.
             boolean saved = consistent && FacialProfileStore.save(this, profile);
-            VisagismDesign.Plan candidate=consistent?estimateBrowProposal(results.get(0),BrowConstruction.NASAL,Float.NaN):null;
+            // The contour engine uses frontal pixels and landmarks only. The
+            // checks on lateral views govern profile storage, not frontal design.
+            VisagismDesign.Plan candidate=PhotoDesignPolicy.canDesign(frontOk)
+                    ?estimateBrowProposal(results.get(0),BrowConstruction.NASAL,Float.NaN):null;
             runOnUiThread(() -> {
-                proposalBlockReason=reason;
+                proposalBlockReason=reason;frontEligible=frontOk;
                 proposedPlan=candidate;proposedOffsets=candidate==null?null:candidate.offsets.clone();
                 showResults(results,saved,consistent);
             });
@@ -377,8 +381,25 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
     private VisagismDesign.Plan estimateBrowProposal(ViewResult front,int mode,float dynamic) {
         VisagismMapping.Landmarks lm=photoLandmarks(front);
         VisagismDesign.Input a=photoInput(front,lm,0,true),b=photoInput(front,lm,1,true);
-        if(a==null||b==null)return null;
-        return VisagismDesign.plan(a,b,lm,mode,dynamic);
+        VisagismDesign.Plan measured=a!=null&&b!=null?VisagismDesign.plan(a,b,lm,mode,dynamic):null;
+        if(measured!=null)return measured;
+        // A separate visible simulation may be useful when local contrast is
+        // inadequate. Do not represent the model edges as detected hairs.
+        return VisagismDesign.geometryPreview(photoInput(front,lm,0,false),photoInput(front,lm,1,false),lm,mode,dynamic);
+    }
+    private boolean canUseLive(){
+        return PhotoDesignPolicy.canTransfer(proposedPlan!=null,proposedPlan!=null&&proposedPlan.contrastSupported);
+    }
+    private String liveLabel(){
+        return canUseLive()?"REVISAR PROPUESTA Y ABRIR VISOR":"ABRIR VISOR SIN PROPUESTA";
+    }
+    private String photoGuideLabel(){
+        return proposedPlan==null?"REFERENCIA ANATÓMICA · TOCA PARA AMPLIAR":
+                proposedPlan.contrastSupported?"PROPUESTA FRONTAL · TOCA PARA AMPLIAR":
+                "SIMULACIÓN GEOMÉTRICA · NO USAR PARA DEPILAR";
+    }
+    private String referenceLabel(){
+        return proposedPlan!=null&&proposedPlan.contrastSupported?"bandas observadas":"referencia anatómica estimada";
     }
     private String proposalText(ViewResult front){
         if(recalculating)return "Recalculando las referencias y el contorno…";
@@ -386,14 +407,16 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                 +(proposalBlockReason==null?"No se pudo evaluar el contorno.":proposalBlockReason)
                 +" Se muestra solo la referencia anatómica."
                 +individualRationale(front,null);
-        return "PROPUESTA · Natural y conservadora\n"
+        boolean measured=proposedPlan.contrastSupported;
+        return (measured?"PROPUESTA FRONTAL · Natural y conservadora\n":
+                "SIMULACIÓN GEOMÉTRICA FRONTAL · solo vista previa\nNo se confirmó el contorno de vello con contraste local. Esta alternativa se calcula desde los puntos anatómicos; no puede trasladarse al visor como diseño de trabajo ni utilizarse para decidir qué pelo retirar.\n")
                 +proposedPlan.after.measured()+" de 15 referencias evaluables. "
                 +"El contorno se elige comparando las mismas construcciones que se muestran. No se ha copiado una plantilla. "
                 +"Se conserva el nacimiento y la cola sin evidencia de pelo suficiente. "
                 +"Consulta la auditoría para ver mejoras, discrepancias conservadas y límites."
                 +individualRationale(front,proposedOffsets)
-                +proposalChanges(front,proposedOffsets)
-                +"\nLas bandas de contraste son estimaciones, no segmentación de vello.";
+                +(measured?proposalChanges(front,proposedOffsets)+"\nLas bandas de contraste son estimaciones, no segmentación de vello.":"")
+                +"\nEl diseño se calcula sobre la vista frontal; no es una reconstrucción fusionada de los perfiles.";
     }
     private void recalculateProposal(ViewResult front,BrowPhotoOverlayView view,int mode,float dynamic,Runnable refresh){
         if(recalculating||destroyed)return;
@@ -409,7 +432,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                 if(destroyed)return;
                 proposedPlan=ready;proposedOffsets=ready==null?null:ready.offsets.clone();
                 recalculating=false;
-                view.setReferenceOffsets(ready==null?null:ready.observedOffsets);
+                view.setReferenceOffsets(ready==null||!ready.contrastSupported?null:ready.observedOffsets);
                 view.showProposal(proposedOffsets);
                 view.setViewMode(0);
                 refresh.run();
@@ -551,8 +574,9 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         progress.setVisibility(android.view.View.GONE);
         status.setText(saved
                 ? "Análisis facial completado. El perfil derivado quedó guardado localmente."
-                : !consistent ? proposalBlockReason+" El perfil anterior se conserva."
-                : "Se detectaron las tres vistas, pero el perfil no superó la validación de almacenamiento.");
+                : !frontEligible ? proposalBlockReason+" El perfil anterior se conserva."
+                : !consistent ? "Frontal evaluable. Las vistas laterales quedan como observaciones y no se guarda un nuevo perfil multivista. El diseño frontal se calcula por separado."
+                : "Se detectaron las tres vistas, pero el perfil no superó la validación de almacenamiento. El diseño frontal se calcula por separado.");
         if(!consistent || proposedPlan==null){
             Button retry=new Button(this);
             retry.setText("Revisar fotografías");
@@ -633,7 +657,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                 resultList.addView(browQuality, browQualityParams);
             }
 
-            TextView guideTitle = makeText("TOCA LA FOTO PARA AMPLIAR CADA CEJA", 11,
+            TextView guideTitle = makeText(i==0?photoGuideLabel():"TOCA LA FOTO PARA AMPLIAR CADA CEJA", 11,
                     0xFF55DDE8, true);
             LinearLayout.LayoutParams guideTitleParams = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -654,7 +678,8 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                 TextView rationale=makeText(proposalText(result),13,0xFFD7E2EA,false);
                 rationale.setPadding(0,dp(12),0,dp(8));
                 resultList.addView(rationale);
-                photoView.setReferenceOffsets(proposedPlan==null?null:proposedPlan.observedOffsets);
+                photoView.setReferenceOffsets(proposedPlan==null||!proposedPlan.contrastSupported?null:proposedPlan.observedOffsets);
+                if(proposedPlan!=null&&!proposedPlan.contrastSupported)photoView.setPalette(0xFFFFD166,0xFFFFFFFF);
                 if(proposedOffsets!=null)photoView.showProposal(proposedOffsets);
                 Button compare=new Button(this);
                 compare.setText("Vista: propuesta · tocar para comparar");
@@ -663,8 +688,8 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                     int next=(photoView.viewMode()+1)%3;
                     photoView.setViewMode(next);
                     compare.setText(next==0?"Vista: propuesta · tocar para comparar":
-                        next==1?"Vista: bandas observadas · tocar para comparar":
-                        "Vista: ambas · blanco observado, color propuesta");
+                        next==1?"Vista: "+referenceLabel()+" · tocar para comparar":
+                        "Vista: ambas · blanco referencia, color propuesta");
                 });
                 resultList.addView(compare,new LinearLayout.LayoutParams(-1,dp(48)));
                 Button audit=new Button(this);audit.setText("Auditoría de las 15 referencias");audit.setAllCaps(false);
@@ -688,15 +713,18 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                 tailReference.setText("Referencia de cola");tailReference.setAllCaps(false);
                 Button dynamicButton=new Button(this);
                 dynamicButton.setText("Incluir comparación de ojos");dynamicButton.setAllCaps(false);
-                dynamicButton.setEnabled(consistent);
+                dynamicButton.setEnabled(frontEligible);
                 Runnable refresh=()->{
-                    rationale.setText(proposalText(result));compare.setText("Vista: propuesta · tocar para comparar");
+                    rationale.setText(proposalText(result));guideTitle.setText(photoGuideLabel());
+                    photoView.setPalette(proposedPlan!=null&&!proposedPlan.contrastSupported?0xFFFFD166:0xFF55E8F2,0xFFFFD166);
+                    compare.setText("Vista: propuesta · tocar para comparar");
                     compare.setEnabled(proposedPlan!=null&&!recalculating);audit.setEnabled(proposedPlan!=null&&!recalculating);
-                    tailReference.setEnabled(!recalculating);dynamicButton.setEnabled(consistent&&!recalculating);
+                    tailReference.setEnabled(!recalculating);dynamicButton.setEnabled(frontEligible&&!recalculating);
+                    if(liveAction!=null)liveAction.setText(liveLabel());
                     dynamicButton.setText(Float.isFinite(proposalDynamic)?"Quitar comparación de ojos":"Incluir comparación de ojos");
                 };
                 tailReference.setOnClickListener(v->BrowMappingControls.tail(this,photoView,()->{
-                    if(consistent&&photoView.tailMode()!=proposalTailMode)
+                    if(frontEligible&&photoView.tailMode()!=proposalTailMode)
                         recalculateProposal(result,photoView,photoView.tailMode(),proposalDynamic,refresh);
                 }));
                 resultList.addView(tailReference,new LinearLayout.LayoutParams(-1,dp(48)));
@@ -736,7 +764,9 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         TextView orientationReview = makeText(
                 oppositeProfiles
                         ? "COMPROBACIÓN MULTIVISTA: las dos imágenes laterales muestran desplazamientos nasales opuestos en la proyección 2D. Esto solo respalda una revisión manual; no certifica el ángulo ni la identidad del lado."
-                        : "COMPROBACIÓN MULTIVISTA: no se pudo confirmar que los dos perfiles tengan desplazamientos nasales opuestos. Revisa las etiquetas y fotografías antes de usar estas vistas para conclusiones anatómicas.",
+                        : PhotoDesignPolicy.oppositeSigns(leftProfile.noseOffset,rightProfile.noseOffset)
+                        ? "COMPROBACIÓN MULTIVISTA: se observan desplazamientos nasales de signo opuesto, pero fuera del rango fiable de esta comprobación 2D. Las fotos de perfil completo son útiles para inspección visual. Para validar el perfil almacenado, usa también vistas de tres cuartos (giro moderado); la propuesta frontal no depende de ellas."
+                        : "COMPROBACIÓN MULTIVISTA: no se pudo confirmar que los dos perfiles tengan desplazamientos nasales opuestos. Revisa las etiquetas y fotografías antes de usar estas vistas para conclusiones anatómicas. Esto no invalida por sí solo un diseño frontal.",
                 12, oppositeProfiles ? 0xFFB7C9D5 : 0xFFFFD18A, false);
         orientationReview.setPadding(dp(13), dp(12), dp(13), dp(12));
         orientationReview.setBackgroundColor(0xFF111D29);
@@ -763,7 +793,8 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         revise.setOnClickListener(v -> finish());
 
         Button liveButton = new Button(this);
-        liveButton.setText(proposedOffsets!=null?"REVISAR PROPUESTA Y ABRIR VISOR":"ABRIR VISTA EN VIVO");
+        liveAction=liveButton;
+        liveButton.setText(liveLabel());
         liveButton.setTextSize(14);
         liveButton.setTextColor(0xFF06131A);
         liveButton.setAllCaps(false);
@@ -775,11 +806,15 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         resultList.addView(liveButton, liveParams);
         liveButton.setOnClickListener(v -> {
             if(recalculating){android.widget.Toast.makeText(this,"Espera a que termine el cálculo.",android.widget.Toast.LENGTH_SHORT).show();return;}
-            if (proposedOffsets!=null && frontalPreview!=null && frontalPreview.isProposalInstalled()) {
+            if(canUseLive() && (frontalPreview==null || !frontalPreview.isProposalInstalled())){
+                android.widget.Toast.makeText(this,"No se pudo mostrar el contorno propuesto: no se trasladará al visor.",android.widget.Toast.LENGTH_LONG).show();
+                return;
+            }
+            if (canUseLive() && proposedOffsets!=null) {
                 new android.app.AlertDialog.Builder(this)
                         .setTitle("¿Usar esta propuesta en el visor?")
                         .setMessage("Confirma que las líneas que viste coinciden con tus cejas y que la persona en el visor será la misma. "
-                                + "Es una simulación estética, no una guía validada para retirar vello.")
+                                + "El diseño es frontal, no una fusión de perfiles. Es una simulación estética, no una guía validada para retirar vello.")
                         .setNegativeButton("Seguir revisando",null)
                         .setPositiveButton("Usar propuesta",(dialog,which)->openLive(proposedOffsets)).show();
             } else openLive(null);
@@ -794,7 +829,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
     }
 
     private void openLive(float[] offsets) {
-        BrowDesignHandoff.publish(offsets,proposalTailMode);
+        BrowDesignHandoff.publish(canUseLive()?offsets:null,proposalTailMode);
         Intent intent=new Intent(this,MainActivity.class);
         intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
         startActivity(intent);
