@@ -18,8 +18,11 @@ import android.widget.TextView;
 
 import androidx.activity.ComponentActivity;
 import androidx.annotation.NonNull;
+import androidx.camera.core.Camera;
 import androidx.camera.core.CameraSelector;
 import androidx.camera.core.ImageAnalysis;
+import androidx.camera.core.ImageCapture;
+import androidx.camera.core.ImageCaptureException;
 import androidx.camera.core.ImageProxy;
 import androidx.camera.core.Preview;
 import androidx.camera.lifecycle.ProcessCameraProvider;
@@ -52,6 +55,7 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class MainActivity extends ComponentActivity {
     private static final int CAMERA_PERMISSION_REQUEST = 4101;
     private final ExecutorService cameraExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService captureExecutor = Executors.newSingleThreadExecutor();
     private final AtomicLong lastTimestamp = new AtomicLong(0L);
 
     private PreviewView previewView;
@@ -59,6 +63,13 @@ public final class MainActivity extends ComponentActivity {
     private TextView statusText;
     private FaceLandmarker faceLandmarker;
     private ProcessCameraProvider cameraProvider;
+    private ImageCapture imageCapture;
+    private Camera activeCamera;
+    private Button flashButton;
+    private volatile Bitmap lastBrowCapture;
+    private View screenFlashView;
+    private Button detailCaptureButton;
+    private boolean detailCaptureInProgress = false;
     private volatile int frameWidth = 640;
     private volatile int frameHeight = 480;
     private volatile int frameRotation = 0;
@@ -154,6 +165,21 @@ public final class MainActivity extends ComponentActivity {
         scanRow.addView(deleteProfileButton, deleteParams);
         controls.addView(scanRow);
 
+        detailCaptureButton = makeButton("CAPTURAR DETALLE DE CEJAS · FLASH");
+        detailCaptureButton.setEnabled(false);
+        LinearLayout.LayoutParams detailParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(44));
+        detailParams.topMargin = dp(8);
+        controls.addView(detailCaptureButton, detailParams);
+        detailCaptureButton.setOnClickListener(v -> captureBrowDetail());
+
+        flashButton = makeButton("FLASH TRASERO: APAGADO");
+        LinearLayout.LayoutParams flashParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(42));
+        flashParams.topMargin = dp(6);
+        controls.addView(flashButton, flashParams);
+        flashButton.setOnClickListener(v -> toggleRearTorch());
+
         scanButton.setOnClickListener(v -> {
             if (!scanMode) {
                 beginFacialScan();
@@ -213,6 +239,13 @@ public final class MainActivity extends ComponentActivity {
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM);
         root.addView(controls, controlsParams);
+
+        screenFlashView = new View(this);
+        screenFlashView.setBackgroundColor(Color.WHITE);
+        screenFlashView.setVisibility(View.GONE);
+        screenFlashView.setClickable(false);
+        root.addView(screenFlashView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(root);
     }
 
@@ -305,6 +338,7 @@ public final class MainActivity extends ComponentActivity {
         scanViews = new JSONObject();
         latestFaceLandmarks = new ArrayList<>();
         scanButton.setText("CAPTURAR: ROSTRO FRONTAL");
+        detailCaptureButton.setEnabled(false);
         statusText.setText("Escaneo 1/3 · Usa la cámara trasera y mira de frente.");
         startCamera(CameraSelector.DEFAULT_BACK_CAMERA);
     }
@@ -399,6 +433,7 @@ public final class MainActivity extends ComponentActivity {
             statusText.setText("Escaneo incompleto. Repite las capturas.");
             scanMode = false;
             scanButton.setText("ESCANEAR PERFIL");
+            detailCaptureButton.setEnabled(true);
             startCamera(CameraSelector.DEFAULT_FRONT_CAMERA);
             return;
         }
@@ -416,6 +451,7 @@ public final class MainActivity extends ComponentActivity {
         boolean saved = FacialProfileStore.save(this, profile);
         scanMode = false;
         scanButton.setText("ESCANEAR PERFIL");
+        detailCaptureButton.setEnabled(false);
         startCamera(CameraSelector.DEFAULT_FRONT_CAMERA);
         statusText.setText(saved
                 ? "Perfil geométrico guardado en este teléfono. Las imágenes no se almacenaron."
@@ -432,8 +468,19 @@ public final class MainActivity extends ComponentActivity {
         cameraFuture.addListener(() -> {
             try {
                 cameraProvider = cameraFuture.get();
-                Preview preview = new Preview.Builder().build();
+                Preview.Builder previewBuilder = new Preview.Builder();
+                boolean stabilizationSupported = Preview.getPreviewCapabilities(
+                        cameraProvider.getCameraInfo(selector)).isStabilizationSupported();
+                if (stabilizationSupported) {
+                    previewBuilder.setPreviewStabilizationEnabled(true);
+                }
+                Preview preview = previewBuilder.build();
                 preview.setSurfaceProvider(previewView.getSurfaceProvider());
+
+                ImageCapture stillCapture = new ImageCapture.Builder()
+                        .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                        .build();
+                imageCapture = stillCapture;
 
                 ImageAnalysis analysis = new ImageAnalysis.Builder()
                         .setTargetResolution(new android.util.Size(640, 480))
@@ -442,16 +489,122 @@ public final class MainActivity extends ComponentActivity {
                 analysis.setAnalyzer(cameraExecutor, this::analyzeFrame);
 
                 cameraProvider.unbindAll();
-                cameraProvider.bindToLifecycle(
+                activeCamera = cameraProvider.bindToLifecycle(
                         this,
                         selector,
                         preview,
-                        analysis
+                        analysis,
+                        stillCapture
                 );
+                runOnUiThread(() -> {
+                    if (selector == CameraSelector.DEFAULT_BACK_CAMERA
+                            && activeCamera.getCameraInfo().hasFlashUnit()) {
+                        flashButton.setText("FLASH LED TRASERO: APAGADO");
+                        flashButton.setEnabled(true);
+                    } else if (selector == CameraSelector.DEFAULT_FRONT_CAMERA) {
+                        flashButton.setText("FLASH FRONTAL: PANTALLA");
+                        flashButton.setEnabled(false);
+                    } else {
+                        flashButton.setText("FLASH NO DISPONIBLE");
+                        flashButton.setEnabled(false);
+                    }
+                });
+                if (selector == CameraSelector.DEFAULT_FRONT_CAMERA && !scanMode) {
+                    runOnUiThread(() -> detailCaptureButton.setEnabled(true));
+                }
             } catch (Exception error) {
                 runOnUiThread(() -> statusText.setText("No se pudo abrir la cámara: " + error.getMessage()));
             }
         }, ContextCompat.getMainExecutor(this));
+    }
+
+    private void toggleRearTorch() {
+        Camera camera = activeCamera;
+        if (camera == null || !camera.getCameraInfo().hasFlashUnit()) {
+            statusText.setText("El flash LED no está disponible en esta cámara.");
+            return;
+        }
+        boolean enable = !camera.getCameraInfo().getTorchState().getValue().equals(
+                androidx.camera.core.TorchState.ON);
+        camera.getCameraControl().enableTorch(enable).addListener(() -> runOnUiThread(() -> {
+            boolean on = camera.getCameraInfo().getTorchState().getValue()
+                    == androidx.camera.core.TorchState.ON;
+            flashButton.setText(on ? "FLASH LED TRASERO: ENCENDIDO" : "FLASH LED TRASERO: APAGADO");
+            statusText.setText(on ? "Iluminación LED trasera activada." : "Iluminación LED trasera desactivada.");
+        }), ContextCompat.getMainExecutor(this));
+    }
+
+    /**
+     * Captures a high-resolution front-camera frame with a brief full-screen white flash.
+     * The resulting bitmap stays in memory only; it is never written to disk or uploaded.
+     */
+    private void captureBrowDetail() {
+        if (scanMode || detailCaptureInProgress) return;
+        ImageCapture capture = imageCapture;
+        if (capture == null) {
+            statusText.setText("La cámara todavía se está preparando. Inténtalo de nuevo.");
+            return;
+        }
+
+        detailCaptureInProgress = true;
+        detailCaptureButton.setEnabled(false);
+        statusText.setText("Preparando iluminación frontal…");
+        screenFlashView.setVisibility(View.VISIBLE);
+        screenFlashView.postDelayed(() -> capture.takePicture(captureExecutor,
+                new ImageCapture.OnImageCapturedCallback() {
+                    @Override
+                    public void onCaptureSuccess(@NonNull ImageProxy image) {
+                        Bitmap source = null;
+                        Bitmap upright = null;
+                        try {
+                            source = image.toBitmap();
+                            int rotation = image.getImageInfo().getRotationDegrees();
+                            if (rotation == 0) {
+                                upright = source;
+                            } else {
+                                Matrix matrix = new Matrix();
+                                matrix.postRotate(rotation);
+                                upright = Bitmap.createBitmap(source, 0, 0,
+                                        source.getWidth(), source.getHeight(), matrix, true);
+                                if (upright != source) source.recycle();
+                            }
+                            Bitmap captured = upright;
+                            runOnUiThread(() -> {
+                                Bitmap previous = lastBrowCapture;
+                                lastBrowCapture = captured;
+                                if (previous != null && previous != captured && !previous.isRecycled()) {
+                                    previous.recycle();
+                                }
+                                screenFlashView.setVisibility(View.GONE);
+                                detailCaptureInProgress = false;
+                                detailCaptureButton.setEnabled(true);
+                                statusText.setText("Detalle capturado en memoria (" + captured.getWidth()
+                                        + " × " + captured.getHeight()
+                                        + "). No se guardó ninguna foto. El análisis de pelo real sigue pendiente.");
+                            });
+                        } catch (Exception error) {
+                            if (upright != null && upright != source && !upright.isRecycled()) upright.recycle();
+                            runOnUiThread(() -> {
+                                screenFlashView.setVisibility(View.GONE);
+                                detailCaptureInProgress = false;
+                                detailCaptureButton.setEnabled(true);
+                                statusText.setText("No se pudo procesar la captura: " + error.getMessage());
+                            });
+                        } finally {
+                            image.close();
+                        }
+                    }
+
+                    @Override
+                    public void onError(@NonNull ImageCaptureException error) {
+                        runOnUiThread(() -> {
+                            screenFlashView.setVisibility(View.GONE);
+                            detailCaptureInProgress = false;
+                            detailCaptureButton.setEnabled(true);
+                            statusText.setText("Falló la captura frontal: " + error.getMessage());
+                        });
+                    }
+                }), 120L);
     }
 
     private void analyzeFrame(@NonNull ImageProxy imageProxy) {
@@ -504,7 +657,10 @@ public final class MainActivity extends ComponentActivity {
     protected void onDestroy() {
         if (cameraProvider != null) cameraProvider.unbindAll();
         if (faceLandmarker != null) faceLandmarker.close();
+        Bitmap capture = lastBrowCapture;
+        if (capture != null && !capture.isRecycled()) capture.recycle();
         cameraExecutor.shutdown();
+        captureExecutor.shutdown();
         super.onDestroy();
     }
 
