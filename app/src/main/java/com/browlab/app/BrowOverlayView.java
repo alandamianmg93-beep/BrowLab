@@ -326,7 +326,7 @@ public class BrowOverlayView extends View {
         path.moveTo(points[0][0],points[0][1]);
         for(int i=1;i<points.length;i++)path.lineTo(points[i][0],points[i][1]);path.close();
     }
-    private void drawLocal(Canvas c,float[][] m){
+    private void drawLocal(Canvas canvas,float[][] m){
         for(int i:new int[]{0,1,3,4})canvas.drawLine(m[i][0],m[i][1],m[i+1][0],m[i+1][1],ray);
         for(int i=0;i<3;i++)canvas.drawLine(m[i][0],m[i][1],m[i+3][0],m[i+3][1],ray);
     }
