@@ -55,7 +55,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
     private boolean recalculating;
     private String proposalBlockReason;
     private boolean frontEligible;
-    private Button liveAction;
+    private Button liveAction,compareAction;
     private BrowPhotoOverlayView frontalPreview;
     private final List<Bitmap> ownedPreviewBitmaps = Collections.synchronizedList(new ArrayList<>());
 
@@ -690,7 +690,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                 resultList.addView(finishLegend);
                 resultList.addView(rationale);
                 method.setEnabled(frontEligible);
-                finish.setEnabled(patches!=null);
+                finish.setText(patches==null?"Comparar con foto original":"Original, acabado y zonas");
                 history.setEnabled(frontEligible);
                 finish.setOnClickListener(v->effects(photoView));
                 history.setOnClickListener(v->history(photoView));
@@ -698,7 +698,8 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                 if(proposedPlan!=null&&!proposedPlan.contrastSupported)photoView.setPalette(0xFFFFD166,0xFFFFFFFF);
                 if(proposedOffsets!=null)photoView.showProposal(proposedOffsets);
                 Button compare=new Button(this);
-                compare.setText("Vista: propuesta · tocar para comparar");
+                compareAction=compare;
+                compare.setText(proposedPlan==null?"Vista de referencia":"Vista: propuesta · tocar para comparar");
                 compare.setAllCaps(false);compare.setEnabled(proposedPlan!=null);
                 compare.setOnClickListener(v->{
                     clearEffect(photoView);
@@ -733,12 +734,13 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                 dynamicButton.setEnabled(frontEligible);
                 Runnable refresh=()->{
                     method.setText("Inicio · "+StartMapping.NAMES[startMode]);
-                    method.setEnabled(frontEligible&&!recalculating);finish.setEnabled(!recalculating&&patches!=null);
+                    method.setEnabled(frontEligible&&!recalculating);finish.setEnabled(!recalculating);
+                    finish.setText(patches==null?"Comparar con foto original":"Original, acabado y zonas");
                     history.setEnabled(frontEligible&&!recalculating);
                     clearEffect(photoView);
                     rationale.setText(proposalText(result));guideTitle.setText(photoGuideLabel());
                     photoView.setPalette(proposedPlan!=null&&!proposedPlan.contrastSupported?0xFFFFD166:0xFF55E8F2,0xFFFFD166);
-                    compare.setText("Vista: propuesta · tocar para comparar");
+                    compare.setText(proposedPlan==null?"Vista de referencia":"Vista: propuesta · tocar para comparar");
                     compare.setEnabled(proposedPlan!=null&&!recalculating);audit.setEnabled(proposedPlan!=null&&!recalculating);
                     tailReference.setEnabled(!recalculating);dynamicButton.setEnabled(frontEligible&&!recalculating);
                     if(liveAction!=null)liveAction.setText(liveLabel());
@@ -840,7 +842,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         liveButton.setOnClickListener(v -> {
             if(recalculating){android.widget.Toast.makeText(this,"Espera a que termine el cálculo.",android.widget.Toast.LENGTH_SHORT).show();return;}
             if(canUseLive()&&frontalPreview!=null&&(frontalPreview.alternate()||frontalPreview.viewMode()!=0)){
-                clearEffect(frontalPreview);frontalPreview.setViewMode(0);
+                showActive(frontalPreview);
                 toast("Revisa el diseño activo sobre la foto y vuelve a pulsar para confirmarlo.");return;
             }
             if(canUseLive() && (frontalPreview==null || !frontalPreview.isProposalInstalled())){
@@ -876,11 +878,19 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
     private void clearEffect(BrowPhotoOverlayView view){
         view.setEffect(0);finishLegend.setVisibility(android.view.View.GONE);
     }
+    private void showActive(BrowPhotoOverlayView view){
+        clearEffect(view);
+        view.setViewMode(0);
+        compareAction.setText(proposedPlan==null?"Vista de referencia":"Vista: propuesta · tocar para comparar");
+    }
     private void effects(BrowPhotoOverlayView view){
+        String[] options=patches==null?new String[]{"Contorno y guías","Foto original"}:
+                new String[]{"Contorno y guías","Zonas estimadas","Acabado estimado","Foto original"};
         new android.app.AlertDialog.Builder(this).setTitle("Comparar sobre la misma foto")
-            .setItems(new String[]{"Contorno y guías","Zonas estimadas","Acabado estimado","Foto original"},(d,i)->{
-                clearEffect(view);if(i==0)return;
-                view.setViewMode(0);view.setEffect(i);
+            .setItems(options,(d,which)->{
+                showActive(view);if(which==0)return;
+                int i=patches==null?3:which;
+                view.setEffect(i);
                 finishLegend.setVisibility(android.view.View.VISIBLE);
                 finishLegend.setText(i==1?"Verde · contraste dentro del diseño. Rojo · posible exceso exterior, revisar. Amarillo · incierto. Azul · posible falta de cobertura. Sin color · sin clasificación. No identifica pelos individuales."
                         :i==2?"Acabado aproximado. Se atenúa el contraste exterior y se realza el interior, sin añadir vello.":"Fotografía original sin guías.");
@@ -899,7 +909,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                         if(proposedPlan==null||!view.isProposalInstalled()){toast("No hay diseño visible para guardar.");return;}
                         if(list.size()>=20){toast("Elimina un diseño antes de guardar otro.");return;}
                         if(view.alternate()||view.viewMode()!=0){
-                            clearEffect(view);view.setViewMode(0);toast("Ya se ve el diseño activo. Revísalo antes de guardarlo.");return;
+                            showActive(view);toast("Ya se ve el diseño activo. Revísalo antes de guardarlo.");return;
                         }
                         list.add(0,new SavedBrow(proposedPlan));writeHistory(list,"Diseño guardado localmente sin fotografía.");return;
                     }
@@ -907,7 +917,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                     new android.app.AlertDialog.Builder(this).setTitle(old.label())
                         .setMessage("Compara únicamente con la misma persona y orientación de cámara. Se ajusta la curva al tamaño de los ojos actuales. El diseño anterior queda en violeta para revisión visual.")
                         .setPositiveButton("Comparar",(a,b)->{
-                            view.setViewMode(0);view.compareSaved(old);
+                            showActive(view);view.compareSaved(old);
                             finishLegend.setText("Violeta · diseño guardado. El diseño activo se conserva. "+old.label());
                             finishLegend.setVisibility(android.view.View.VISIBLE);
                         }).setNeutralButton("Eliminar",(a,b)->{
