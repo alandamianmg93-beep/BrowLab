@@ -24,7 +24,11 @@ final class BrowDesignHandoff {
     }
     static boolean valid(float[] offsets) {
         if(offsets==null || (offsets.length!=20&&offsets.length!=40)) return false;
-        for(float x:offsets) if(!Float.isFinite(x)||Math.abs(x)>.121f) return false;
+        for(int i=0;i<offsets.length;i++){
+            // Only the horizontal coordinates of the two head edges are adjustable here.
+            float bound=i>=20&&(i%10==4||i%10==5)?.35f:.121f;
+            if(!Float.isFinite(offsets[i])||Math.abs(offsets[i])>bound)return false;
+        }
         return true;
     }
 }

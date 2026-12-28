@@ -11,10 +11,12 @@ import java.util.List;
  * is a visual reference only; never silently install on another face. */
 final class SavedBrow {
     final int start,tail;
+    final String spacing;
     final long time;
     final float[][] points;
     final boolean measured;
     SavedBrow(VisagismDesign.Plan p){
+        spacing=p.context.mapping.manual==null?"":p.context.mapping.manualLabel();
         start=p.context.mapping.mode;tail=p.context.tailMode;time=System.currentTimeMillis();
         measured=p.contrastSupported;points=new float[2][];
         for(int i=0;i<2;i++)points[i]=sample(p.curve(i));
@@ -31,6 +33,7 @@ final class SavedBrow {
         return result;
     }
     private SavedBrow(JSONObject o)throws Exception{
+        spacing=o.optString("spacing","");
         start=o.getInt("s");tail=o.getInt("t");time=o.getLong("date");measured=o.getBoolean("m");
         if(start<0||start>4||tail<0||tail>2)throw new IllegalArgumentException();
         points=new float[2][216];
@@ -43,9 +46,9 @@ final class SavedBrow {
             }
         }
     }
-    String label(){return android.text.format.DateFormat.format("dd/MM/yyyy HH:mm",time)+" · "+StartMapping.NAMES[start]+(measured?"":" · simulación");}
+    String label(){return android.text.format.DateFormat.format("dd/MM/yyyy HH:mm",time)+" · "+(spacing.isEmpty()?StartMapping.NAMES[start]:spacing)+(measured?"":" · simulación");}
     private JSONObject json()throws Exception{
-        JSONObject o=new JSONObject().put("date",time).put("m",measured).put("s",start).put("t",tail);
+        JSONObject o=new JSONObject().put("spacing",spacing).put("date",time).put("m",measured).put("s",start).put("t",tail);
         for(int i=0;i<2;i++){
             JSONArray a=new JSONArray();
             for(float f:points[i])a.put((double)f);

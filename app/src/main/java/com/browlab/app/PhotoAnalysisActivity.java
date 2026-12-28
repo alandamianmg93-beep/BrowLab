@@ -48,6 +48,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
     private VisagismDesign.Plan proposedPlan;
     private int proposalTailMode=BrowConstruction.NASAL;
     private int startMode=StartMapping.AUTO;
+    private int[] manualSpacing;
     private PhotoFinish[] patches;
     private boolean bridgeAvailable;
     private TextView finishLegend;
@@ -382,6 +383,10 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         }
         VisagismDesign.Plan plan=VisagismDesign.adaptive(measured[0],measured[1],lm,mode,dynamic,startMode,texture);
         if(plan==null)plan=VisagismDesign.adaptive(raw[0],raw[1],lm,mode,dynamic,startMode,null);
+        if(plan!=null&&manualSpacing!=null){
+            NasalSpacing adjusted=NasalSpacing.fit(lm,plan.offsets,manualSpacing[0],manualSpacing[1]);
+            plan=adjusted==null?null:adjusted.override(plan,lm);
+        }
         if(plan!=null&&plan.contrastSupported){
             PhotoFinish a=PhotoFinish.render(image,plan,0,texture[0]),b=PhotoFinish.render(image,plan,1,texture[1]);
             if(a!=null&&b!=null)patches=new PhotoFinish[]{a,b};
@@ -412,7 +417,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         return (measured?"PROPUESTA FRONTAL · Natural y conservadora\n":
                 "SIMULACIÓN GEOMÉTRICA FRONTAL · solo vista previa\nNo se confirmó el contorno de vello con contraste local. Esta alternativa se calcula desde los puntos anatómicos; no puede trasladarse al visor como diseño de trabajo ni utilizarse para decidir qué pelo retirar.\n")
                 +proposedPlan.after.measured()+" de 15 referencias evaluables. "
-                +"El contorno se elige comparando las mismas construcciones que se muestran. No se ha copiado una plantilla. "
+                +(manualSpacing==null?"El contorno se calcula con las referencias visibles. ":"Elegiste la separación de los inicios. Se volvieron a medir las referencias con tu ajuste. ")
                 +"El diseño usa ambos ojos y referencias nasales. El puente se estima sobre la malla facial. "
                 +"Consulta la auditoría para ver mejoras, discrepancias conservadas y límites."
                 +individualRationale(front,proposedOffsets)
@@ -422,6 +427,10 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
     }
     private void recalculateProposal(ViewResult front,BrowPhotoOverlayView view,int mode,float dynamic,Runnable refresh){
         if(recalculating||destroyed)return;
+        VisagismDesign.Plan prior=proposedPlan;
+        PhotoFinish[] previousPatches=patches;
+        int oldTail=proposalTailMode;
+        float oldDynamic=proposalDynamic;
         recalculating=true;proposalTailMode=mode;proposalDynamic=dynamic;
         proposedPlan=null;proposedOffsets=null;
         view.setPatches(null);view.setStartMode(startMode);
@@ -433,9 +442,18 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
             final VisagismDesign.Plan ready=plan;
             runOnUiThread(()->{
                 if(destroyed)return;
-                proposedPlan=ready;proposedOffsets=ready==null?null:ready.offsets.clone();
+                proposedPlan=ready;
+                if(ready==null&&prior!=null){
+                    proposedPlan=prior;patches=previousPatches;
+                    manualSpacing=prior.context.mapping.manual;
+                    startMode=prior.context.mapping.mode;
+                    proposalTailMode=oldTail;proposalDynamic=oldDynamic;
+                    view.setTailMode(oldTail);view.setStartMode(startMode);
+                    toast("No se pudo aplicar el cambio. Se conservó el diseño anterior.");
+                }
+                proposedOffsets=proposedPlan==null?null:proposedPlan.offsets.clone();
                 recalculating=false;
-                view.setReferenceOffsets(ready==null||!ready.contrastSupported?null:ready.observedOffsets);
+                view.setReferenceOffsets(proposedPlan==null||!proposedPlan.contrastSupported?null:proposedPlan.observedOffsets);
                 view.setPatches(patches);view.showProposal(proposedOffsets);
                 view.setViewMode(0);
                 refresh.run();
@@ -682,6 +700,8 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                 rationale.setPadding(0,dp(12),0,dp(8));
                 photoView.setPatches(patches);
                 photoView.setStartMode(startMode);
+                Button spacing=action("Ajustar entrecejo");
+                spacing.setEnabled(frontEligible&&proposedPlan!=null);
                 Button method=action("Inicio · "+StartMapping.NAMES[startMode]);
                 Button finish=action("Original, acabado y zonas");
                 Button history=action("Guardar o comparar diseños");
@@ -733,7 +753,9 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                 dynamicButton.setText("Incluir comparación de ojos");dynamicButton.setAllCaps(false);
                 dynamicButton.setEnabled(frontEligible);
                 Runnable refresh=()->{
-                    method.setText("Inicio · "+StartMapping.NAMES[startMode]);
+                    spacing.setEnabled(proposedPlan!=null&&!recalculating);
+                    spacing.setText(manualSpacing==null?"Ajustar entrecejo":"Ajustar entrecejo · manual");
+                    method.setText((manualSpacing==null?"Inicio · ":"Restaurar inicio · ")+StartMapping.NAMES[startMode]);
                     method.setEnabled(frontEligible&&!recalculating);finish.setEnabled(!recalculating);
                     finish.setText(patches==null?"Comparar con foto original":"Original, acabado y zonas");
                     history.setEnabled(frontEligible&&!recalculating);
@@ -746,13 +768,27 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                     if(liveAction!=null)liveAction.setText(liveLabel());
                     dynamicButton.setText(Float.isFinite(proposalDynamic)?"Quitar comparación de ojos":"Incluir comparación de ojos");
                 };
+                spacing.setOnClickListener(v->{
+                    if(recalculating||proposedPlan==null)return;
+                    showActive(photoView);
+                    photoView.showProposal(proposedOffsets);
+                    BrowPhotoOverlayView picture=new BrowPhotoOverlayView(this,result.previewBitmap,result.points);
+                    picture.showProposal(proposedOffsets);
+                    picture.spacingCrop();
+                    SpacingControls.open(this,photoView,picture,manualSpacing,values->{
+                        manualSpacing=values;
+                        recalculateProposal(result,photoView,photoView.tailMode(),proposalDynamic,refresh);
+                        return true;
+                    });
+                });
                 method.setOnClickListener(v->new android.app.AlertDialog.Builder(this)
                     .setTitle("Inicio de cejas · recalcular")
                     .setSingleChoiceItems(StartMapping.NAMES,startMode,(d,which)->{
                         if(which==StartMapping.BRIDGE&&!bridgeAvailable){
                             toast("No se distinguen ambos lados del puente en esta foto.");return;
                         }
-                        d.dismiss();if(which==startMode)return;
+                        d.dismiss();if(which==startMode&&manualSpacing==null)return;
+                        manualSpacing=null;
                         startMode=which;
                         recalculateProposal(result,photoView,photoView.tailMode(),proposalDynamic,refresh);
                     }).setNegativeButton("Cancelar",null).show());

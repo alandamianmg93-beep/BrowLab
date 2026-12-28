@@ -157,7 +157,7 @@ final class BrowDesignCriteria {
             if(context.mapping==null)valid&=Math.abs(dh)<.001f&&Math.abs(dt)<.001f;
             else valid&=Math.abs(dh)<=Math.abs(context.mapping.delta[i])+EPS&&dh*context.mapping.delta[i]>=-EPS
                 &&Math.abs(dt)<=Math.abs(context.mapping.tip[i])+EPS&&dt*context.mapping.tip[i]>=-EPS
-                &&Math.abs(p.horizontal(ref.point(c.headLimit,c.center[0])))>.10f*p.span;
+                &&Math.abs(p.horizontal(ref.point(c.headLimit,c.center[0])))>(context.mapping.manual==null?.10f:.025f)*p.span;
         }
         d[1]=start/2;d[2]=mean(outer,outerN);d[3]=mean(tail,tailN);
         // 5–7: the same heights reported by the renderer, normalized by
@@ -205,7 +205,7 @@ final class BrowDesignCriteria {
             }else{
                 String label=Math.abs(a-b)<.0005f?"conservado":b<a?"mejoró":"compromiso";
                 s.append(String.format(Locale.US,"%s · %.4f → %.4f",label,a,b));
-                if(i==1&&c.mapping!=null)s.append(" · ").append(StartMapping.NAMES[c.mapping.mode]);
+                if(i==1&&c.mapping!=null)s.append(" · ").append(c.mapping.manualLabel());
                 if(i==3)s.append(" · A: ").append(tailLabel(c.tailReference[0])).append("; B: ").append(tailLabel(c.tailReference[1]));
                 if(i==5)s.append(" · sin mm calibrados");
                 if(i==13)s.append(" · no dirección del pelo");
@@ -213,6 +213,6 @@ final class BrowDesignCriteria {
             }
             s.append('\n');
         }
-        return s.append("El objetivo no obliga a que las 15 discrepancias sean cero. Se conserva cualquier límite sin evidencia suficiente y se advierte sobre los compromisos.").toString();
+        return s.append("El objetivo no obliga a que las 15 discrepancias sean cero. Las modificaciones manuales pueden extenderse fuera del vello observado.").toString();
     }
 }

@@ -116,11 +116,11 @@ jobs:
             echo "commit=$GITHUB_SHA"
             echo "variant=debug"
             echo "application_id=com.browlab.app.debug"
-            echo "version_code=13"
-            echo "version_name=0.5.0-debug"
+            echo "version_code=14"
+            echo "version_name=0.5.1-debug"
             echo "signing_mode=${BROWLAB_SIGNING_MODE:-unknown}"
             echo "certificate_sha256=$ACTUAL_CERT_SHA256"
-            echo "note=Adaptive nasal bridge and eye mapping, contrast review, photo preview, local comparison history and optional projected ruler calibration. No validated hair segmentation."
+            echo "note=Adjustable bilateral or independent nasal spacing in photo and live preview. No validated hair segmentation."
           } > app/build/outputs/apk/debug/BrowLab-build-info.txt
           python3 - <<'PYTEST' | tee -a app/build/outputs/apk/debug/BrowLab-build-info.txt
           import pathlib, xml.etree.ElementTree as ET

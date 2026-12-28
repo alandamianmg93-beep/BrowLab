@@ -361,6 +361,21 @@ public final class MainActivity extends ComponentActivity {
         undo.setOnClickListener(v -> overlayView.undo());
         adjustments.addView(undo,new LinearLayout.LayoutParams(0,dp(48),1));
         bottomPanel.addView(adjustments);
+        Button spacingButton=makeButton("AJUSTAR ENTRECEJO");
+        spacingButton.setOnClickListener(v->{
+            setControlsExpanded(false);
+            if(pendingReviewedProposal!=null){
+                android.widget.Toast.makeText(this,"Espera a que se alinee la propuesta.",android.widget.Toast.LENGTH_SHORT).show();
+                return;
+            }
+            SpacingControls.open(this,overlayView,null,overlayView.hasDesign()?overlayView.currentSpacing():null,values->{
+                if(!overlayView.applySpacing(values))return false;
+                showContours=true;contourButton.setText("GUÍAS  ON");verifyAnchors=false;
+                android.widget.Toast.makeText(this,"Inicio ajustado. Puedes usar Deshacer ajuste.",android.widget.Toast.LENGTH_SHORT).show();
+                return true;
+            });
+        });
+        bottomPanel.addView(spacingButton,new LinearLayout.LayoutParams(-1,dp(48)));
         LinearLayout workRow=new LinearLayout(this);
         Button fixButton=makeButton("FIJAR / LIBERAR DISEÑO");
         fixButton.setOnClickListener(v->{

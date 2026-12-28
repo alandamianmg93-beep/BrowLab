@@ -251,6 +251,89 @@ public class BrowOverlayView extends View {
         invalidate();
     }
 
+    // Preview is drawn in isolation. Cancelling never modifies a lock, edits or history.
+    private int[] spacingPreview;
+    private final Paint nasalGuide=stroke(1.15f);
+    private final Paint chosenGuide=stroke(1.3f);
+    private float[] editOffsets(){
+        float[] base=new float[40];
+        for(int i=0;i<2;i++)for(int j=0;j<10;j++){
+            PointF p=edits.get(BrowReference.CHAINS[i][j]);
+            if(p!=null){base[10*i+j]=p.y;base[20+10*i+j]=p.x;}
+        }
+        return base;
+    }
+    int sideOnLeft(){
+        return axes[0]!=null&&axes[1]!=null&&axes[0].x>axes[1].x?1:0;
+    }
+    boolean canSpace(){
+        if(faded||suspended||visibleMask!=3||observed.isEmpty()||shapes[0]==null||shapes[1]==null)return false;
+        VisagismMapping.Landmarks lm=landmarks();
+        return VisagismMapping.plane(lm,VisagismMapping.side(lm,0),VisagismMapping.side(lm,1))!=null;
+    }
+    int[] currentSpacing(){
+        if(!canSpace())return null;
+        BrowConstruction.Result r=BrowConstruction.compute(landmarks(),outlines,tailMode);
+        if(r==null)return null;
+        int[] values=new int[2];
+        for(int i=0;i<2;i++){
+            VisagismMapping.Side s=r.side[i];
+            float h=r.plane.horizontal(s.point(s.alaU,s.alaV));
+            if(Math.abs(h)<1)return null;
+            values[i]=Math.round(100*r.plane.horizontal(BrowConstruction.mid(r.points[i].hu,r.points[i].hl))/h);
+        }
+        return values;
+    }
+    void previewSpacing(int[] value){spacingPreview=value==null?null:value.clone();invalidate();}
+    NasalSpacing getSpacing(int[] requested){
+        return !canSpace()?null:NasalSpacing.fit(landmarks(),editOffsets(),requested[0],requested[1]);
+    }
+    boolean applySpacing(int[] requested){
+        NasalSpacing fit=getSpacing(requested);
+        if(fit==null)return false;
+        Map<Integer,PointF> previous=new HashMap<>(edits);
+        boolean locked=lockActive();
+        for(int i=0;i<2;i++)for(int j=4;j<=5;j++){
+            int k=i*10+j;
+            edits.put(BrowReference.CHAINS[i][j],new PointF(fit.offsets[20+k],fit.offsets[k]));
+        }
+        refresh();
+        if(shapes[0]==null||shapes[1]==null||(locked&&!fixDesign())){
+            edits.clear();edits.putAll(previous);refresh();return false;
+        }
+        if(history.size()>=32)history.removeFirst();
+        history.addLast(previous);
+        viewMode=0;construction=null;contours=true;check=false;
+        invalidate();return true;
+    }
+    private void drawSpacing(Canvas canvas){
+        NasalSpacing data=getSpacing(spacingPreview);
+        if(data==null){
+            Paint info=new Paint(Paint.ANTI_ALIAS_FLAG);
+            info.setTextSize(dp(14));info.setColor(0xffffcc55);info.setTextAlign(Paint.Align.CENTER);
+            info.setShadowLayer(4,0,0,0xff000000);
+            canvas.drawText("Revisa la posición o ajusta el porcentaje",getWidth()*.5f,getHeight()*.36f,info);
+            return;
+        }
+        nasalGuide.setColor(0xceffffff);chosenGuide.setColor(0xff50f1df);
+        VisagismMapping.Plane plane=data.plane;
+        for(int i=0;i<2;i++){
+            NaturalBrowContour c=data.curves[i];
+            VisagismMapping.Side r=data.sides[i];
+            float[] nose=r.point(r.alaU,r.alaV);
+            float[] h=r.point(c.u[0],c.center[0]);
+            float top=plane.vertical(h)-r.eye.length*(c.radius[0]+.105f);
+            float[] p=plane.point(data.alar[i],top),q=plane.point(data.goal[i],top);
+            float[] base=plane.point(data.goal[i],plane.vertical(nose));
+            canvas.drawLine(nose[0],nose[1],p[0],p[1],nasalGuide);
+            canvas.drawLine(base[0],base[1],q[0],q[1],chosenGuide);
+            canvas.drawCircle(nose[0],nose[1],dp(3),nasalGuide);
+            path.rewind();buildOutline(path,r.eye,c);
+            canvas.drawPath(path,halo);canvas.drawPath(path,chosenGuide);
+            canvas.drawCircle(h[0],h[1],dp(3.5f),chosenGuide);
+        }
+    }
+
     boolean applyReviewedProposal(float[] offsets) {
         if (!BrowDesignHandoff.valid(offsets) || faded || observed.isEmpty() || visibleMask!=BrowTrackingPose.BOTH
                 || shapes[0] == null || shapes[1] == null) return false;
@@ -292,6 +375,7 @@ public class BrowOverlayView extends View {
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
         if (observed.isEmpty()) return;
+        if(spacingPreview!=null){drawSpacing(canvas);return;}
         if (check) {
             for (int index : new int[]{1,33,133,362,263}) {
                 PointF p = observed.get(index);

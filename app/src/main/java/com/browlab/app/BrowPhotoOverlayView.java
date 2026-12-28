@@ -17,6 +17,10 @@ public final class BrowPhotoOverlayView extends BrowOverlayView {
     private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final RectF destination = new RectF();
     private int focus = -1;
+    void spacingCrop(){
+        focus=-2;
+        setOnClickListener(null);
+    }
     private float[] proposed;
     private boolean proposalInstalled;
     private PhotoFinish[] patches;
@@ -87,6 +91,19 @@ public final class BrowPhotoOverlayView extends BrowOverlayView {
         if (w <= 0 || h <= 0 || image.isRecycled()) return;
         float scale = Math.min((float)w / image.getWidth(), (float)h / image.getHeight());
         float cx = .5f, cy = .5f;
+        if(focus==-2){
+            PointF a=source.get(BrowReference.CHAINS[0][0]),b=source.get(BrowReference.CHAINS[1][0]);
+            PointF n=source.get(1);
+            if(a!=null&&b!=null&&n!=null){
+                float l=Math.abs(a.x-b.x)*image.getWidth();
+                float high=Math.min(a.y,b.y)*image.getHeight()-.18f*l;
+                float low=n.y*image.getHeight()+.20f*l;
+                if(l>1&&low>high){
+                    scale=Math.max(scale,Math.min(w/(l*1.22f),h/(low-high)));
+                    cx=(a.x+b.x)*.5f;cy=(high+low)*.5f/image.getHeight();
+                }
+            }
+        }
         if (focus >= 0) {
             PointF start = source.get(BrowReference.CHAINS[focus][BrowReference.HEAD]);
             PointF tail = source.get(BrowReference.CHAINS[focus][BrowReference.TAIL]);

@@ -13,6 +13,21 @@ final class StartMapping {
     final float[] goal=new float[2], delta=new float[2], tip=new float[2], bridge=new float[2];
     final String explanation;
     final boolean bridgeAvailable;
+    int[] manual;
+    StartMapping(StartMapping previous,NasalSpacing adjustment,BrowConstruction.Result base){
+        mode=previous.mode;bridgeAvailable=previous.bridgeAvailable;
+        manual=adjustment.percent.clone();
+        for(int i=0;i<2;i++){
+            goal[i]=adjustment.curves[i].headLimit;
+            delta[i]=goal[i]-base.curve[i].headLimit;
+            tip[i]=previous.tip[i];bridge[i]=previous.bridge[i];
+        }
+        explanation=manualLabel()+"\n100 % alinea cada centro de inicio con su aleta nasal. "
+            +"La zona añadida puede necesitar relleno. Este ajuste manual sustituye el inicio calculado.";
+    }
+    String manualLabel(){
+        return manual==null?NAMES[mode]:"Entrecejo manual · A "+manual[0]+" % · B "+manual[1]+" %";
+    }
     static float[] bridge(VisagismMapping.Landmarks lm,int s,VisagismMapping.Plane p,VisagismMapping.Side r){
         float[] a=lm.get(BRIDGE_POINTS[s][0]),b=lm.get(BRIDGE_POINTS[s][1]);
         if(!VisagismMapping.valid(a)||!VisagismMapping.valid(b))return null;
