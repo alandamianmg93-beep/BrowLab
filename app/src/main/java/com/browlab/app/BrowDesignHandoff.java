@@ -5,22 +5,25 @@ package com.browlab.app;
 final class BrowDesignHandoff {
     private static Reviewed pending;
     static final class Reviewed {
-        final float[] offsets; final int tailMode;
-        Reviewed(float[] offsets,int tailMode){this.offsets=offsets.clone();this.tailMode=tailMode;}
+        final float[] offsets; final int tailMode,startMode;
+        Reviewed(float[] offsets,int tailMode,int startMode){this.startMode=startMode;this.offsets=offsets.clone();this.tailMode=tailMode;}
     }
     private BrowDesignHandoff() {}
     static synchronized void publish(float[] offsets) {
         publish(offsets,BrowConstruction.NASAL);
     }
     static synchronized void publish(float[] offsets,int mode){
-        pending=valid(offsets)&&mode>=0&&mode<=2?new Reviewed(offsets,mode):null;
+        publish(offsets,mode,0);
+    }
+    static synchronized void publish(float[] offsets,int mode,int start){
+        pending=valid(offsets)&&mode>=0&&mode<=2&&start>=0&&start<=4?new Reviewed(offsets,mode,start):null;
     }
     static synchronized Reviewed take(){Reviewed result=pending;pending=null;return result;}
     static synchronized float[] consume() {
         Reviewed result=take();return result==null?null:result.offsets;
     }
     static boolean valid(float[] offsets) {
-        if(offsets==null || offsets.length!=20) return false;
+        if(offsets==null || (offsets.length!=20&&offsets.length!=40)) return false;
         for(float x:offsets) if(!Float.isFinite(x)||Math.abs(x)>.121f) return false;
         return true;
     }

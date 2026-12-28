@@ -47,6 +47,10 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
     private float[] proposedOffsets;
     private VisagismDesign.Plan proposedPlan;
     private int proposalTailMode=BrowConstruction.NASAL;
+    private int startMode=StartMapping.AUTO;
+    private PhotoFinish[] patches;
+    private boolean bridgeAvailable;
+    private TextView finishLegend;
     private float proposalDynamic=Float.NaN;
     private boolean recalculating;
     private String proposalBlockReason;
@@ -284,7 +288,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         };
     }
 
-    private VisagismDesign.Input photoInput(ViewResult front,VisagismMapping.Landmarks lm,int side,boolean evidence) {
+    private VisagismDesign.Input photoInput(VisagismMapping.Landmarks lm,int side) {
         VisagismMapping.Side map=VisagismMapping.side(lm,side);
         if(map==null)return null;
         float[] x=new float[10],y=new float[10];
@@ -293,19 +297,12 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
             if(!VisagismMapping.valid(p))return null;
             x[j]=p[0];y[j]=p[1];
         }
-        Bitmap image=front.previewBitmap;
-        float[] offsets=evidence?PhotoBrowEvidence.estimate(map.eye,x,y,(px,py)->{
-            int ix=Math.round(px),iy=Math.round(py);
-            if(ix<0||iy<0||ix>=image.getWidth()||iy>=image.getHeight())return Float.NaN;
-            int color=image.getPixel(ix,iy);
-            return .2126f*((color>>16)&255)+.7152f*((color>>8)&255)+.0722f*(color&255);
-        }):new float[10];
-        return offsets==null?null:new VisagismDesign.Input(map,x,y,offsets);
+        return new VisagismDesign.Input(map,x,y,new float[10]);
     }
 
     private String individualRationale(ViewResult front,float[] offsets) {
         VisagismMapping.Landmarks lm=photoLandmarks(front);
-        VisagismDesign.Input a=photoInput(front,lm,0,false),b=photoInput(front,lm,1,false);
+        VisagismDesign.Input a=photoInput(lm,0),b=photoInput(lm,1);
         if(a==null||b==null)return "\nNo se pudieron medir las referencias de ambos ojos.";
         VisagismMapping.Plane plane=VisagismMapping.plane(lm,a.map,b.map);
         if(plane==null)return "\nLa perspectiva no permite una comparación bilateral fiable.";
@@ -321,13 +318,13 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         NaturalBrowContour[] curves=new NaturalBrowContour[2];
         for(int s=0;s<2;s++){
             float[] local=offsets==null?new float[10]:java.util.Arrays.copyOfRange(offsets,s*10,s*10+10);
-            NaturalBrowContour c=input[s].curve(local);
+            NaturalBrowContour c=input[s].curve(local,offsets,s);
             curves[s]=c;
             desc.append("\nCeja ").append(s==0?"A":"B").append(": ")
                     .append(BrowDesignRationale.explain(c));
             if(c==null)continue;
             VisagismMapping.Side ref=input[s].map;
-            float head=VisagismMapping.intervalDistance(c.headLimit,ref.headMin(plane,c.center[0]),ref.headMax(plane,c.center[0]));
+            float head=proposedPlan!=null?Math.abs(c.headLimit-proposedPlan.context.mapping.goal[s]):VisagismMapping.intervalDistance(c.headLimit,ref.headMin(plane,c.center[0]),ref.headMax(plane,c.center[0]));
             float tail=ref.tailAt(c.center[4]),tailDelta=c.u[4]-tail;
             desc.append(String.format(java.util.Locale.US,
                 " Inicio: separación %.0f%% del ancho del ojo respecto a la zona de referencia.",
@@ -342,7 +339,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                 desc.append(String.format(java.util.Locale.US,
                     " Cola: %.0f%% del ancho ocular de diferencia respecto a la línea nariz–canto externo.",
                     100*Math.abs(tailDelta)));
-            desc.append(" Los límites del inicio y la cola se mantienen por falta de evidencia de pelo suficiente.");
+
         }
         if(curves[0]!=null&&curves[1]!=null){
             float w0=VisagismMapping.width(curves[0]),w1=VisagismMapping.width(curves[1]);
@@ -357,35 +354,39 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         return desc.toString();
     }
 
-    private String proposalChanges(ViewResult front,float[] offsets){
-        if(!BrowDesignHandoff.valid(offsets))return "";
+    private VisagismDesign.Plan estimateBrowProposal(ViewResult front,int mode,float dynamic){
+        patches=null;
         VisagismMapping.Landmarks lm=photoLandmarks(front);
-        StringBuilder text=new StringBuilder("\nCambios estimados respecto a las bandas de contraste observadas:");
-        for(int side=0;side<2;side++){
-            VisagismDesign.Input observed=photoInput(front,lm,side,true);
-            if(observed==null)return "\nNo se pudo confirmar la evidencia de contraste para comparar ambos diseños.";
-            float[] target=java.util.Arrays.copyOfRange(offsets,side*10,side*10+10);
-            NaturalBrowContour before=observed.curve(observed.observed),after=observed.curve(target);
-            if(before==null||after==null)return "";
-            float w0=VisagismMapping.width(before),w1=VisagismMapping.width(after);
-            float change=w0>0?100*(w1-w0)/w0:0;
-            float max=0;
-            for(int i=0;i<10;i++)max=Math.max(max,Math.abs(target[i]-observed.observed[i]));
-            text.append(String.format(java.util.Locale.US,"\nCeja %s: grosor central %.1f%%; mayor cambio de borde %.1f%% del ancho ocular. ",
-                side==0?"A":"B",change,max*100));
-            text.append("Inicio y extremo conservados.");
+        VisagismDesign.Input[] raw={photoInput(lm,0),photoInput(lm,1)};
+        if(raw[0]==null||raw[1]==null)return null;
+        VisagismMapping.Plane plane=VisagismMapping.plane(lm,raw[0].map,raw[1].map);
+        if(plane==null)return null;
+        bridgeAvailable=true;
+        Bitmap image=front.previewBitmap;
+        PhotoBrowEvidence.Luminance lum=(px,py)->{
+            int x=Math.round(px),y=Math.round(py);
+            if(x<0||y<0||x>=image.getWidth()||y>=image.getHeight())return Float.NaN;
+            int color=image.getPixel(x,y);
+            return .2126f*((color>>16)&255)+.7152f*((color>>8)&255)+.0722f*(color&255);
+        };
+        BrowTexture[] texture=new BrowTexture[2];
+        VisagismDesign.Input[] measured=new VisagismDesign.Input[2];
+        for(int i=0;i<2;i++){
+            VisagismDesign.Input r=raw[i];
+            bridgeAvailable&=StartMapping.bridge(lm,i,plane,r.map)!=null;
+            texture[i]=BrowTexture.read(r.map.eye,r.curve(r.observed),lum);
+            if(texture[i]==null)continue;
+            float[] band=PhotoBrowEvidence.estimate(r.map.eye,r.x,r.y,lum);
+            if(band==null)band=texture[i].bands(r.x,r.y);
+            if(band!=null&&r.curve(band)!=null)measured[i]=new VisagismDesign.Input(r.map,r.x,r.y,band);
         }
-        return text.append("\nLas cifras describen la propuesta geométrica; no son porcentajes de vello ni una medida de atractivo.").toString();
-    }
-
-    private VisagismDesign.Plan estimateBrowProposal(ViewResult front,int mode,float dynamic) {
-        VisagismMapping.Landmarks lm=photoLandmarks(front);
-        VisagismDesign.Input a=photoInput(front,lm,0,true),b=photoInput(front,lm,1,true);
-        VisagismDesign.Plan measured=a!=null&&b!=null?VisagismDesign.plan(a,b,lm,mode,dynamic):null;
-        if(measured!=null)return measured;
-        // A separate visible simulation may be useful when local contrast is
-        // inadequate. Do not represent the model edges as detected hairs.
-        return VisagismDesign.geometryPreview(photoInput(front,lm,0,false),photoInput(front,lm,1,false),lm,mode,dynamic);
+        VisagismDesign.Plan plan=VisagismDesign.adaptive(measured[0],measured[1],lm,mode,dynamic,startMode,texture);
+        if(plan==null)plan=VisagismDesign.adaptive(raw[0],raw[1],lm,mode,dynamic,startMode,null);
+        if(plan!=null&&plan.contrastSupported){
+            PhotoFinish a=PhotoFinish.render(image,plan,0,texture[0]),b=PhotoFinish.render(image,plan,1,texture[1]);
+            if(a!=null&&b!=null)patches=new PhotoFinish[]{a,b};
+        }
+        return plan;
     }
     private boolean canUseLive(){
         return PhotoDesignPolicy.canTransfer(proposedPlan!=null,proposedPlan!=null&&proposedPlan.contrastSupported);
@@ -412,16 +413,18 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                 "SIMULACIÓN GEOMÉTRICA FRONTAL · solo vista previa\nNo se confirmó el contorno de vello con contraste local. Esta alternativa se calcula desde los puntos anatómicos; no puede trasladarse al visor como diseño de trabajo ni utilizarse para decidir qué pelo retirar.\n")
                 +proposedPlan.after.measured()+" de 15 referencias evaluables. "
                 +"El contorno se elige comparando las mismas construcciones que se muestran. No se ha copiado una plantilla. "
-                +"Se conserva el nacimiento y la cola sin evidencia de pelo suficiente. "
+                +"El diseño usa ambos ojos y referencias nasales. El puente se estima sobre la malla facial. "
                 +"Consulta la auditoría para ver mejoras, discrepancias conservadas y límites."
                 +individualRationale(front,proposedOffsets)
-                +(measured?proposalChanges(front,proposedOffsets)+"\nLas bandas de contraste son estimaciones, no segmentación de vello.":"")
+                +"\n"+proposedPlan.changes()
+                +(measured?"\nEl contraste puede incluir sombras y pigmentación.":"")
                 +"\nEl diseño se calcula sobre la vista frontal; no es una reconstrucción fusionada de los perfiles.";
     }
     private void recalculateProposal(ViewResult front,BrowPhotoOverlayView view,int mode,float dynamic,Runnable refresh){
         if(recalculating||destroyed)return;
         recalculating=true;proposalTailMode=mode;proposalDynamic=dynamic;
         proposedPlan=null;proposedOffsets=null;
+        view.setPatches(null);view.setStartMode(startMode);
         view.setReferenceOffsets(null);view.showProposal(null);
         refresh.run();
         analysisExecutor.execute(()->{
@@ -433,7 +436,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                 proposedPlan=ready;proposedOffsets=ready==null?null:ready.offsets.clone();
                 recalculating=false;
                 view.setReferenceOffsets(ready==null||!ready.contrastSupported?null:ready.observedOffsets);
-                view.showProposal(proposedOffsets);
+                view.setPatches(patches);view.showProposal(proposedOffsets);
                 view.setViewMode(0);
                 refresh.run();
             });
@@ -677,7 +680,20 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
             if (i==0) {
                 TextView rationale=makeText(proposalText(result),13,0xFFD7E2EA,false);
                 rationale.setPadding(0,dp(12),0,dp(8));
+                photoView.setPatches(patches);
+                photoView.setStartMode(startMode);
+                Button method=action("Inicio · "+StartMapping.NAMES[startMode]);
+                Button finish=action("Original, acabado y zonas");
+                Button history=action("Guardar o comparar diseños");
+                finishLegend=makeText("",12,0xFFDFEAF4,false);
+                finishLegend.setVisibility(android.view.View.GONE);
+                resultList.addView(finishLegend);
                 resultList.addView(rationale);
+                method.setEnabled(frontEligible);
+                finish.setEnabled(patches!=null);
+                history.setEnabled(frontEligible);
+                finish.setOnClickListener(v->effects(photoView));
+                history.setOnClickListener(v->history(photoView));
                 photoView.setReferenceOffsets(proposedPlan==null||!proposedPlan.contrastSupported?null:proposedPlan.observedOffsets);
                 if(proposedPlan!=null&&!proposedPlan.contrastSupported)photoView.setPalette(0xFFFFD166,0xFFFFFFFF);
                 if(proposedOffsets!=null)photoView.showProposal(proposedOffsets);
@@ -685,6 +701,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                 compare.setText("Vista: propuesta · tocar para comparar");
                 compare.setAllCaps(false);compare.setEnabled(proposedPlan!=null);
                 compare.setOnClickListener(v->{
+                    clearEffect(photoView);
                     int next=(photoView.viewMode()+1)%3;
                     photoView.setViewMode(next);
                     compare.setText(next==0?"Vista: propuesta · tocar para comparar":
@@ -715,6 +732,10 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                 dynamicButton.setText("Incluir comparación de ojos");dynamicButton.setAllCaps(false);
                 dynamicButton.setEnabled(frontEligible);
                 Runnable refresh=()->{
+                    method.setText("Inicio · "+StartMapping.NAMES[startMode]);
+                    method.setEnabled(frontEligible&&!recalculating);finish.setEnabled(!recalculating&&patches!=null);
+                    history.setEnabled(frontEligible&&!recalculating);
+                    clearEffect(photoView);
                     rationale.setText(proposalText(result));guideTitle.setText(photoGuideLabel());
                     photoView.setPalette(proposedPlan!=null&&!proposedPlan.contrastSupported?0xFFFFD166:0xFF55E8F2,0xFFFFD166);
                     compare.setText("Vista: propuesta · tocar para comparar");
@@ -723,6 +744,16 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                     if(liveAction!=null)liveAction.setText(liveLabel());
                     dynamicButton.setText(Float.isFinite(proposalDynamic)?"Quitar comparación de ojos":"Incluir comparación de ojos");
                 };
+                method.setOnClickListener(v->new android.app.AlertDialog.Builder(this)
+                    .setTitle("Inicio de cejas · recalcular")
+                    .setSingleChoiceItems(StartMapping.NAMES,startMode,(d,which)->{
+                        if(which==StartMapping.BRIDGE&&!bridgeAvailable){
+                            toast("No se distinguen ambos lados del puente en esta foto.");return;
+                        }
+                        d.dismiss();if(which==startMode)return;
+                        startMode=which;
+                        recalculateProposal(result,photoView,photoView.tailMode(),proposalDynamic,refresh);
+                    }).setNegativeButton("Cancelar",null).show());
                 tailReference.setOnClickListener(v->BrowMappingControls.tail(this,photoView,()->{
                     if(frontEligible&&photoView.tailMode()!=proposalTailMode)
                         recalculateProposal(result,photoView,photoView.tailMode(),proposalDynamic,refresh);
@@ -752,6 +783,8 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                 measurement.setText("Medidas y escala");measurement.setAllCaps(false);
                 measurement.setOnClickListener(v->BrowMappingControls.measures(this,photoView));
                 resultList.addView(measurement,new LinearLayout.LayoutParams(-1,dp(48)));
+                Button ruler=action("Calibrar con regla visible en la foto");
+                ruler.setOnClickListener(v->PhotoScale.show(this,result.previewBitmap,photoView,photoLandmarks(result)));
                 TextView legend=makeText("Ejes: centro, nariz, ojos y cola. Niveles: inicios, arcos y proporciones 61.8% / 66.7%. "
                         +"Cruces: simetría, seis puntos, transiciones y nivel de cola. Espina: centro geométrico, no dirección real de vello.",12,0xFFB7C9D5,false);
                 resultList.addView(legend);
@@ -806,6 +839,10 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         resultList.addView(liveButton, liveParams);
         liveButton.setOnClickListener(v -> {
             if(recalculating){android.widget.Toast.makeText(this,"Espera a que termine el cálculo.",android.widget.Toast.LENGTH_SHORT).show();return;}
+            if(canUseLive()&&frontalPreview!=null&&(frontalPreview.alternate()||frontalPreview.viewMode()!=0)){
+                clearEffect(frontalPreview);frontalPreview.setViewMode(0);
+                toast("Revisa el diseño activo sobre la foto y vuelve a pulsar para confirmarlo.");return;
+            }
             if(canUseLive() && (frontalPreview==null || !frontalPreview.isProposalInstalled())){
                 android.widget.Toast.makeText(this,"No se pudo mostrar el contorno propuesto: no se trasladará al visor.",android.widget.Toast.LENGTH_LONG).show();
                 return;
@@ -828,9 +865,66 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         resultList.addView(liveNote);
     }
 
+    private Button action(String label){
+        Button b=new Button(this);
+        b.setAllCaps(false);b.setText(label);b.setTextColor(0xffecf9fc);
+        b.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff193747));
+        resultList.addView(b,new LinearLayout.LayoutParams(-1,dp(48)));
+        return b;
+    }
+    private void toast(String s){android.widget.Toast.makeText(this,s,android.widget.Toast.LENGTH_LONG).show();}
+    private void clearEffect(BrowPhotoOverlayView view){
+        view.setEffect(0);finishLegend.setVisibility(android.view.View.GONE);
+    }
+    private void effects(BrowPhotoOverlayView view){
+        new android.app.AlertDialog.Builder(this).setTitle("Comparar sobre la misma foto")
+            .setItems(new String[]{"Contorno y guías","Zonas estimadas","Acabado estimado","Foto original"},(d,i)->{
+                clearEffect(view);if(i==0)return;
+                view.setViewMode(0);view.setEffect(i);
+                finishLegend.setVisibility(android.view.View.VISIBLE);
+                finishLegend.setText(i==1?"Verde · contraste dentro del diseño. Rojo · posible exceso exterior, revisar. Amarillo · incierto. Azul · posible falta de cobertura. Sin color · sin clasificación. No identifica pelos individuales."
+                        :i==2?"Acabado aproximado. Se atenúa el contraste exterior y se realza el interior, sin añadir vello.":"Fotografía original sin guías.");
+            }).show();
+    }
+    private void history(BrowPhotoOverlayView view){
+        try{
+            List<SavedBrow> list=SavedBrow.read(this);
+            String[] labels=new String[list.size()+2];
+            labels[0]="Guardar el diseño activo";labels[1]="Ocultar comparación";
+            for(int i=0;i<list.size();i++)labels[i+2]=list.get(i).label();
+            new android.app.AlertDialog.Builder(this).setTitle("Diseños locales · "+list.size()+" de 20")
+                .setItems(labels,(d,index)->{
+                    if(index==1){clearEffect(view);return;}
+                    if(index==0){
+                        if(proposedPlan==null||!view.isProposalInstalled()){toast("No hay diseño visible para guardar.");return;}
+                        if(list.size()>=20){toast("Elimina un diseño antes de guardar otro.");return;}
+                        if(view.alternate()||view.viewMode()!=0){
+                            clearEffect(view);view.setViewMode(0);toast("Ya se ve el diseño activo. Revísalo antes de guardarlo.");return;
+                        }
+                        list.add(0,new SavedBrow(proposedPlan));writeHistory(list,"Diseño guardado localmente sin fotografía.");return;
+                    }
+                    SavedBrow old=list.get(index-2);
+                    new android.app.AlertDialog.Builder(this).setTitle(old.label())
+                        .setMessage("Compara únicamente con la misma persona y orientación de cámara. Se ajusta la curva al tamaño de los ojos actuales. El diseño anterior queda en violeta para revisión visual.")
+                        .setPositiveButton("Comparar",(a,b)->{
+                            view.setViewMode(0);view.compareSaved(old);
+                            finishLegend.setText("Violeta · diseño guardado. El diseño activo se conserva. "+old.label());
+                            finishLegend.setVisibility(android.view.View.VISIBLE);
+                        }).setNeutralButton("Eliminar",(a,b)->{
+                            list.remove(old);clearEffect(view);writeHistory(list,"Diseño eliminado.");
+                        }).setNegativeButton("Cancelar",null).show();
+                }).setNegativeButton("Cerrar",null).show();
+        }catch(Exception error){toast("No se pudo leer el historial local. Se conserva sin cambios.");}
+    }
+    private void writeHistory(List<SavedBrow> list,String message){
+        try{SavedBrow.write(this,list);toast(message);}
+        catch(Exception error){toast("No se pudo guardar el cambio en el historial.");}
+    }
+
     private void openLive(float[] offsets) {
-        BrowDesignHandoff.publish(canUseLive()?offsets:null,proposalTailMode);
+        BrowDesignHandoff.publish(canUseLive()?offsets:null,proposalTailMode,startMode);
         Intent intent=new Intent(this,MainActivity.class);
+        intent.putExtra("browlab.clear_review",offsets==null);
         intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
         startActivity(intent);
     }

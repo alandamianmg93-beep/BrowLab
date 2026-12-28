@@ -30,6 +30,8 @@ final class BrowDesignCriteria {
         final float bilateralWeight,dynamic;
         final int tailMode;
         final float desiredLift[];
+        StartMapping mapping;
+        final NaturalBrowContour[] finalCurves=new NaturalBrowContour[2];
         Context(BrowConstruction.Result r,float[] lip,int tailMode,float dynamic){
             baseline=r;this.lip=VisagismMapping.valid(lip)?lip.clone():null;this.tailMode=tailMode;
             this.dynamic=Float.isFinite(dynamic)&&dynamic>=0?dynamic:Float.NaN;
@@ -98,7 +100,7 @@ final class BrowDesignCriteria {
             NaturalBrowContour c=r.curve[i],base=context.baseline.curve[i];
             VisagismMapping.Side ref=r.side[i];BrowConstruction.Points q=r.points[i];
             // 2: actual head interval between anatomical nasal and inner-eye verticals.
-            start+=VisagismMapping.intervalDistance(c.headLimit,ref.headMin(p,c.center[0]),ref.headMax(p,c.center[0]));
+            start+=context.mapping!=null?Math.abs(c.headLimit-context.mapping.goal[i]):VisagismMapping.intervalDistance(c.headLimit,ref.headMin(p,c.center[0]),ref.headMax(p,c.center[0]));
             // 3: actual upper apex relative to the outer control line; measured
             // limbus is an additional lower bound only when reliable.
             if(context.arch[i]){
@@ -150,8 +152,12 @@ final class BrowDesignCriteria {
                 }
                 prev=last;last=v;
             }
-            valid&=c.radius[4]==0&&Math.abs(c.headLimit-base.headLimit)<.001f
-                    &&Math.abs(c.u[4]-base.u[4])<.001f;
+            float dh=c.headLimit-base.headLimit,dt=c.u[4]-base.u[4];
+            valid&=c.radius[4]==0;
+            if(context.mapping==null)valid&=Math.abs(dh)<.001f&&Math.abs(dt)<.001f;
+            else valid&=Math.abs(dh)<=Math.abs(context.mapping.delta[i])+EPS&&dh*context.mapping.delta[i]>=-EPS
+                &&Math.abs(dt)<=Math.abs(context.mapping.tip[i])+EPS&&dt*context.mapping.tip[i]>=-EPS
+                &&Math.abs(p.horizontal(ref.point(c.headLimit,c.center[0])))>.10f*p.span;
         }
         d[1]=start/2;d[2]=mean(outer,outerN);d[3]=mean(tail,tailN);
         // 5–7: the same heights reported by the renderer, normalized by
@@ -199,7 +205,7 @@ final class BrowDesignCriteria {
             }else{
                 String label=Math.abs(a-b)<.0005f?"conservado":b<a?"mejoró":"compromiso";
                 s.append(String.format(Locale.US,"%s · %.4f → %.4f",label,a,b));
-                if(i==1||i==3||i==4)s.append(" · extremos protegidos por falta de evidencia de vello");
+                if(i==1&&c.mapping!=null)s.append(" · ").append(StartMapping.NAMES[c.mapping.mode]);
                 if(i==3)s.append(" · A: ").append(tailLabel(c.tailReference[0])).append("; B: ").append(tailLabel(c.tailReference[1]));
                 if(i==5)s.append(" · sin mm calibrados");
                 if(i==13)s.append(" · no dirección del pelo");

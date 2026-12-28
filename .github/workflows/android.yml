@@ -116,11 +116,11 @@ jobs:
             echo "commit=$GITHUB_SHA"
             echo "variant=debug"
             echo "application_id=com.browlab.app.debug"
-            echo "version_code=12"
-            echo "version_name=0.4.7-debug"
+            echo "version_code=13"
+            echo "version_name=0.5.0-debug"
             echo "signing_mode=${BROWLAB_SIGNING_MODE:-unknown}"
             echo "certificate_sha256=$ACTUAL_CERT_SHA256"
-            echo "note=Independent frontal design, conservative model-only photo simulation when contrast is unavailable, strict multiview profile storage, orientation correction."
+            echo "note=Adaptive nasal bridge and eye mapping, contrast review, photo preview, local comparison history and optional projected ruler calibration. No validated hair segmentation."
           } > app/build/outputs/apk/debug/BrowLab-build-info.txt
           python3 - <<'PYTEST' | tee -a app/build/outputs/apk/debug/BrowLab-build-info.txt
           import pathlib, xml.etree.ElementTree as ET

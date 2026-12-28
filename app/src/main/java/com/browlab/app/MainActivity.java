@@ -166,7 +166,7 @@ public final class MainActivity extends ComponentActivity {
         buildInterface();
         BrowDesignHandoff.Reviewed reviewed=BrowDesignHandoff.take();
         pendingReviewedProposal=reviewed==null?null:reviewed.offsets;
-        if(reviewed!=null)overlayView.setTailMode(reviewed.tailMode);
+        if(reviewed!=null){overlayView.setTailMode(reviewed.tailMode);overlayView.setStartMode(reviewed.startMode);}
         proposalDeadline=SystemClock.uptimeMillis()+30_000L;
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
@@ -402,6 +402,17 @@ public final class MainActivity extends ComponentActivity {
             setControlsExpanded(false);
         }));
         bottomPanel.addView(mappingButton,new LinearLayout.LayoutParams(-1,dp(44)));
+        Button startGuide=makeButton("VERTICALES DE INICIO");
+        startGuide.setOnClickListener(v->new android.app.AlertDialog.Builder(this)
+            .setTitle("Guías de inicio en vivo")
+            .setSingleChoiceItems(StartMapping.NAMES,overlayView.startMode(),(d,i)->{
+                overlayView.setStartMode(i);
+                overlayView.setMappingGroups(overlayView.mappingGroups()|BrowConstruction.AXES);
+                mappingButton.setText("VISAGISMO · "+Integer.bitCount(overlayView.mappingGroups())+" CAPAS");
+                d.dismiss();setControlsExpanded(false);
+                android.widget.Toast.makeText(this,"Guías visuales. Para recalcular el diseño, elige el método en la foto frontal.",android.widget.Toast.LENGTH_LONG).show();
+            }).setNegativeButton("Cerrar",null).show());
+        bottomPanel.addView(startGuide,new LinearLayout.LayoutParams(-1,dp(44)));
         LinearLayout constructionRow=new LinearLayout(this);
         Button tailButton=makeButton("REFERENCIA DE COLA");
         tailButton.setOnClickListener(v->BrowMappingControls.tail(this,overlayView,()->{
@@ -687,9 +698,13 @@ public final class MainActivity extends ComponentActivity {
         super.onNewIntent(intent);
         setIntent(intent);
         BrowDesignHandoff.Reviewed reviewed=BrowDesignHandoff.take();
+        if(intent.getBooleanExtra("browlab.clear_review",false)){
+            pendingReviewedProposal=null;overlayView.resetAdjustments();
+        }
         if(reviewed!=null) {
             overlayView.resetAdjustments();
             overlayView.setTailMode(reviewed.tailMode);
+            overlayView.setStartMode(reviewed.startMode);
             pendingReviewedProposal=reviewed.offsets;
             proposalDeadline=SystemClock.uptimeMillis()+30_000L;
         }
@@ -1439,7 +1454,7 @@ public final class MainActivity extends ComponentActivity {
 
     private static final int[] DISPLAY_POINTS = {
             70,63,105,66,107,55,65,52,53,46,300,293,334,296,336,285,295,282,283,276,
-            133,362,98,327,33,263,1,234,454,10,152,168,0,159,145,386,374,468,469,470,471,472,473,474,475,476,477
+            133,362,98,327,245,188,465,412,33,263,1,234,454,10,152,168,0,159,145,386,374,468,469,470,471,472,473,474,475,476,477
     };
 
     private void analyzeFrame(@NonNull ImageProxy image, long request) {

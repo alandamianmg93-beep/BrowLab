@@ -211,6 +211,20 @@ public class BrowOverlayView extends View {
     void setShowPoints(boolean value) { finishDrag(false); points = value; invalidate(); }
     void setMappingGroups(int value) { mappingGroups=value&BrowConstruction.ALL; invalidate(); }
     int mappingGroups(){return mappingGroups;}
+    private int startMode;
+    void setStartMode(int mode){startMode=mode;invalidate();}
+    int startMode(){return startMode;}
+    private boolean guide(BrowConstruction.Segment s){
+        if(s.kind==BrowConstruction.Kind.BRIDGE)return startMode!=1&&startMode!=3;
+        if(s.kind!=BrowConstruction.Kind.START)return true;
+        if(startMode==2)return false;
+        if(startMode==0||startMode==4)return true;
+        for(int i:BrowReference.INNER){
+            PointF p=observed.get(i);
+            if(p!=null&&Math.hypot(p.x-s.a[0],p.y-s.a[1])<.1)return startMode==3;
+        }
+        return startMode==1;
+    }
     void setTailMode(int mode){tailMode=Math.max(0,Math.min(2,mode));construction=null;invalidate();}
     int tailMode(){return tailMode;}
     float calibrationMm(){return calibrationMm;}
@@ -247,7 +261,8 @@ public class BrowOverlayView extends View {
         suspended = false;
         for (int side=0;side<2;side++) for(int j=0;j<10;j++) {
             float offset=offsets[side*10+j];
-            if (offset!=0) edits.put(BrowReference.CHAINS[side][j],new PointF(0,offset));
+            float du=offsets.length==40?offsets[20+side*10+j]:0;
+            if (offset!=0||du!=0) edits.put(BrowReference.CHAINS[side][j],new PointF(du,offset));
         }
         refresh();
         if (shapes[0]==null || shapes[1]==null) {
@@ -362,7 +377,7 @@ public class BrowOverlayView extends View {
             if((mappingGroups&BrowConstruction.AXES)!=0){
                 BrowConstruction.Result ref=BrowConstruction.compute(landmarks(),actual,tailMode);
                 if(ref!=null)for(BrowConstruction.Segment q:ref.segments)
-                    if(q.group==BrowConstruction.AXES)canvas.drawLine(q.a[0],q.a[1],q.b[0],q.b[1],ray);
+                    if(q.group==BrowConstruction.AXES&&guide(q))canvas.drawLine(q.a[0],q.a[1],q.b[0],q.b[1],ray);
             }
             if((mappingGroups&BrowConstruction.LEVELS)!=0){
                 float from=Math.min(plane.horizontal(m[2]),plane.horizontal(n[2]));
@@ -388,7 +403,7 @@ public class BrowOverlayView extends View {
         if(data==null)return;
         int alpha=ray.getAlpha();
         for(BrowConstruction.Segment segment:data.segments){
-            if((mappingGroups&segment.group)==0)continue;
+            if((mappingGroups&segment.group)==0||!guide(segment))continue;
             boolean auxiliary=segment.kind==BrowConstruction.Kind.CUPID_TAIL
                     ||segment.kind==BrowConstruction.Kind.TWO_THIRDS
                     ||segment.kind==BrowConstruction.Kind.LIMBUS;

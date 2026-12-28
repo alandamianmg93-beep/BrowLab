@@ -11,7 +11,7 @@ final class BrowConstruction {
     static final int AXES=1, LEVELS=2, CROSSES=4, INNER=8, ALL=15;
     static final int NASAL=0, CUPID=1, BOTH=2;
     static final float GOLDEN=.61803399f, TWO_THIRDS=2f/3f;
-    enum Kind { CENTRAL, START, OUTER, LIMBUS, NASAL_TAIL, CUPID_TAIL,
+    enum Kind { CENTRAL, START, BRIDGE, OUTER, LIMBUS, NASAL_TAIL, CUPID_TAIL,
         LOWER_LEVEL, UPPER_LEVEL, ARCH_LEVEL, GOLDEN, TWO_THIRDS, SHORT_X,
         LONG_X, EDGE, TRANSITION, TAIL_LEVEL, SPINE }
     static final class Segment {
@@ -123,7 +123,15 @@ final class BrowConstruction {
         if(lm==null||curves==null||curves.length!=2||curves[0]==null||curves[1]==null)return null;
         VisagismMapping.Side[] refs={VisagismMapping.side(lm,0),VisagismMapping.side(lm,1)};
         VisagismMapping.Plane p=VisagismMapping.plane(lm,refs[0],refs[1]);
-        return compute(p,refs,curves,lm.get(10),lm.get(0),tailMode);
+        Result result=compute(p,refs,curves,lm.get(10),lm.get(0),tailMode);
+        if(result!=null){
+            float top=p.vertical(result.segments.get(0).a);
+            for(int i=0;i<2;i++){
+                float[] q=StartMapping.bridge(lm,i,p,refs[i]);
+                if(q!=null)add(result.segments,AXES,Kind.BRIDGE,q,p.point(p.horizontal(q),top));
+            }
+        }
+        return result;
     }
     /** Same construction used by the renderer and the proposal evaluator. */
     static Result compute(VisagismMapping.Plane p,VisagismMapping.Side[] refs,NaturalBrowContour[] curves,
