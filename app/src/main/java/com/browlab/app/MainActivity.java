@@ -110,7 +110,8 @@ public final class MainActivity extends ComponentActivity {
     private boolean frontCameraActive = true;
     private boolean showContours = true;
     private boolean showPoints = false;
-    private int mappingMode;
+
+    private final BrowRelaxationCheck relaxation=new BrowRelaxationCheck();
     private float[] pendingReviewedProposal;
     private long proposalDeadline;
     private volatile float[] latestFacePoseMatrix;
@@ -357,15 +358,35 @@ public final class MainActivity extends ComponentActivity {
         adjustments.addView(undo,new LinearLayout.LayoutParams(0,dp(48),1));
         bottomPanel.addView(adjustments);
 
-        Button mappingButton=makeButton("VISAGISMO: OFF");
-        mappingButton.setOnClickListener(v->{
-            mappingMode=(mappingMode+1)%3;
-            overlayView.setMappingMode(mappingMode);
-            mappingButton.setText(mappingMode==0?"VISAGISMO: OFF":
-                    mappingMode==1?"VISAGISMO: BASE":"VISAGISMO: COMPLETO");
-        });
+        Button mappingButton=makeButton("VISAGISMO · CAPAS");
+        mappingButton.setOnClickListener(v->BrowMappingControls.choose(this,overlayView,()->{
+            mappingButton.setText(overlayView.mappingGroups()==0?"VISAGISMO · SOLO PERÍMETRO":
+                    "VISAGISMO · "+Integer.bitCount(overlayView.mappingGroups())+" CAPAS");
+            showContours=overlayView.isShowingContours();showPoints=overlayView.isShowingPoints();
+            contourButton.setText(showContours?"GUÍAS  ON":"GUÍAS  OFF");
+            pointsButton.setText(showPoints?"PUNTOS  ON":"PUNTOS  OFF");
+            edit.setSelected(overlayView.isEditing());
+            edit.setText(overlayView.isEditing()?"BLOQUEAR PUNTOS":"EDITAR PUNTOS");
+            if(overlayView.mappingGroups()==0) {verifyAnchors=false;overlayView.showAlignmentCheck(false);}
+            setControlsExpanded(false);
+        }));
         bottomPanel.addView(mappingButton,new LinearLayout.LayoutParams(-1,dp(44)));
-
+        LinearLayout constructionRow=new LinearLayout(this);
+        Button tailButton=makeButton("REFERENCIA DE COLA");
+        tailButton.setOnClickListener(v->BrowMappingControls.tail(this,overlayView,()->setControlsExpanded(false)));
+        constructionRow.addView(tailButton,new LinearLayout.LayoutParams(0,dp(44),1));
+        Button measureButton=makeButton("MEDIDAS Y ESCALA");
+        measureButton.setOnClickListener(v->BrowMappingControls.measures(this,overlayView));
+        constructionRow.addView(measureButton,new LinearLayout.LayoutParams(0,dp(44),1));
+        bottomPanel.addView(constructionRow);
+        Button relaxButton=makeButton("COMPARAR OJOS ABIERTOS / CERRADOS");
+        relaxButton.setOnClickListener(v->new android.app.AlertDialog.Builder(this)
+                .setTitle("Comparación con frente relajada")
+                .setMessage("Mira de frente sin levantar las cejas. Cuando la app registre ojos abiertos, cierra ambos párpados suavemente y mantén la posición hasta oír la confirmación. No necesita fotos adicionales; mide referencias del vídeo.")
+                .setNegativeButton("Cancelar",null)
+                .setPositiveButton("Iniciar",(dialog,which)->startRelaxation()).show());
+        bottomPanel.addView(relaxButton,new LinearLayout.LayoutParams(-1,dp(44)));
+        
         Button diagnosticsButton = makeButton("PRUEBA DE FUNCIONAMIENTO");
         diagnosticsButton.setTextSize(11);
         LinearLayout.LayoutParams diagnosticsParams = new LinearLayout.LayoutParams(
@@ -442,7 +463,7 @@ public final class MainActivity extends ComponentActivity {
         });
 
         TextView note = new TextView(this);
-        note.setText("Activa Visagismo para referencias independientes (inicio, arco, cola y niveles); Puntos muestra los controles de edición. Las referencias bilaterales requieren vista frontal. No delimitan vello real.");
+        note.setText("Elige capas de visagismo y referencia de cola. Solo perímetro oculta las construcciones. Puntos muestra puntos medidos o controles de edición. Las medidas proyectadas no delimitan vello real.");
         note.setTextColor(0xFF8FA4B5);
         note.setTextSize(10);
         note.setGravity(Gravity.CENTER);
@@ -648,6 +669,8 @@ public final class MainActivity extends ComponentActivity {
     }
 
     @Override protected void onStop() {
+        relaxation.cancel();
+        mainHandler.removeCallbacks(relaxationTimer);
         started = false;
         getSystemService(android.hardware.display.DisplayManager.class)
                 .unregisterDisplayListener(displayListener);
@@ -718,6 +741,8 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void resetTracking() {
+        relaxation.cancel();
+        mainHandler.removeCallbacks(relaxationTimer);
         mainHandler.removeCallbacks(expireOverlay);
         clearSamples();
         continuity.clear();
@@ -744,6 +769,7 @@ public final class MainActivity extends ComponentActivity {
         diagnostic = info + "\nRetraso de análisis: " + (now - captured) + " ms";
         if (result.faceLandmarks().size() != 1) {
             clearSamples();
+            relaxation.discardUnstable();
             if (result.faceLandmarks().isEmpty()
                     && continuity.missing(now) == LiveContinuity.State.FADED) {
                 overlayView.setFaded(true);
@@ -768,6 +794,7 @@ public final class MainActivity extends ComponentActivity {
         LiveContinuity.State state = continuity.observe(captured, now, nose.x, nose.y,
                 (float) Math.hypot(b.x - a.x, b.y - a.y), left.x, left.y, right.x, right.y);
         if (state != LiveContinuity.State.TRACKING) {
+            relaxation.discardUnstable();
             clearSamples();
             mainHandler.removeCallbacks(expireOverlay);
             overlayView.clearFace();
@@ -799,9 +826,58 @@ public final class MainActivity extends ComponentActivity {
                 pendingReviewedProposal=null;
             }
         }
-        if (!scanMode) statusText.setText(verifyAnchors
+        if (!scanMode && relaxation.active()) {
+            observeRelaxation(points,now);
+        } else if (!scanMode) statusText.setText(verifyAnchors
                 ? "Prueba · comprueba nariz y esquinas de los ojos"
                 : overlayView.referenceStatus());
+    }
+
+    private final Runnable relaxationTimer=new Runnable(){
+        @Override public void run(){
+            if(!relaxation.active())return;
+            BrowRelaxationCheck.State state=relaxation.tick(SystemClock.uptimeMillis());
+            if(state==BrowRelaxationCheck.State.EXPIRED){
+                signalRelaxation();
+                statusText.setText("Comparación incompleta · vuelve a intentarlo de frente");
+                android.widget.Toast.makeText(MainActivity.this,"No se obtuvo una comparación estable.",android.widget.Toast.LENGTH_LONG).show();
+            }else mainHandler.postDelayed(this,500);
+        }
+    };
+    private void startRelaxation(){
+        if(scanMode){android.widget.Toast.makeText(this,"Termina el escaneo primero.",android.widget.Toast.LENGTH_SHORT).show();return;}
+        relaxation.start(SystemClock.uptimeMillis());
+        setControlsExpanded(false);
+        statusText.setText("Comparación · ojos abiertos, frente relajada");
+        mainHandler.removeCallbacks(relaxationTimer);mainHandler.postDelayed(relaxationTimer,500);
+    }
+    private void signalRelaxation(){
+        // An audible acknowledgement helps when the eyes are closed. Silent
+        // devices can still use the result dialog and the visual state.
+        try{
+            android.media.ToneGenerator tone=new android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC,65);
+            tone.startTone(android.media.ToneGenerator.TONE_PROP_ACK,150);
+            mainHandler.postDelayed(tone::release,250);
+        }catch(RuntimeException ignored){}
+    }
+    private void observeRelaxation(Map<Integer,PointF> points,long now){
+        BrowRelaxationCheck.State before=relaxation.state();
+        BrowRelaxationCheck.Sample sample=BrowRelaxationCheck.Sample.from(index->{
+            PointF p=points.get(index);return p==null?null:new float[]{p.x,p.y};
+        });
+        BrowRelaxationCheck.State state=relaxation.offer(sample,now);
+        if(state==BrowRelaxationCheck.State.CLOSED){
+            if(before!=state)signalRelaxation();
+            statusText.setText("Comparación · cierra ambos ojos suavemente");
+        }else if(state==BrowRelaxationCheck.State.OPEN)statusText.setText("Comparación · ojos abiertos, frente relajada");
+        else if(state==BrowRelaxationCheck.State.DONE){
+            mainHandler.removeCallbacks(relaxationTimer);signalRelaxation();
+            new android.app.AlertDialog.Builder(this).setTitle("Comparación abierta / cerrada")
+                    .setMessage(relaxation.result()).setPositiveButton("Cerrar",null).show();
+        }else if(state==BrowRelaxationCheck.State.EXPIRED){
+            mainHandler.removeCallbacks(relaxationTimer);signalRelaxation();
+            statusText.setText("Comparación incompleta · vuelve a probar de frente");
+        }
     }
 
     private String previewAnchorRejectionReason(Map<Integer, PointF> points) {
@@ -855,6 +931,7 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void beginFacialScan() {
+        relaxation.cancel();mainHandler.removeCallbacks(relaxationTimer);
         mainHandler.removeCallbacks(scanProgressMonitor);
         scanMode = true;
         scanStep = 0;
@@ -1183,6 +1260,7 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void switchCamera() {
+        relaxation.cancel();mainHandler.removeCallbacks(relaxationTimer);
         if (scanMode) {
             scanMode = false;
             scanStep = 0;
@@ -1265,7 +1343,7 @@ public final class MainActivity extends ComponentActivity {
 
     private static final int[] DISPLAY_POINTS = {
             70,63,105,66,107,55,65,52,53,46,300,293,334,296,336,285,295,282,283,276,
-            133,362,98,327,33,263,1,234,454,10,152,168,468,469,470,471,472,473,474,475,476,477
+            133,362,98,327,33,263,1,234,454,10,152,168,0,159,145,386,374,468,469,470,471,472,473,474,475,476,477
     };
 
     private void analyzeFrame(@NonNull ImageProxy image, long request) {

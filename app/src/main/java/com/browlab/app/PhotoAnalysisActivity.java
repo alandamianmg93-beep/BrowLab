@@ -598,20 +598,24 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                     resultList.addView(compare,new LinearLayout.LayoutParams(-1,dp(48)));
                 }
                 Button anatomyLines=new Button(this);
-                final int[] mode={2};
-                photoView.setMappingMode(2);
-                anatomyLines.setText("Visagismo: completo");
+                photoView.setMappingGroups(BrowConstruction.AXES|BrowConstruction.LEVELS);
+                anatomyLines.setText("Visagismo · capas");
                 anatomyLines.setAllCaps(false);
-                anatomyLines.setOnClickListener(v->{
-                    mode[0]=(mode[0]+1)%3;
-                    photoView.setMappingMode(mode[0]);
-                    anatomyLines.setText(mode[0]==0?"Visagismo: oculto":
-                            mode[0]==1?"Visagismo: básico":"Visagismo: completo");
-                });
+                anatomyLines.setOnClickListener(v->BrowMappingControls.choose(this,photoView,()->{
+                    anatomyLines.setText(photoView.mappingGroups()==0?"Solo perímetro":
+                            "Visagismo · "+Integer.bitCount(photoView.mappingGroups())+" capas");
+                }));
                 resultList.addView(anatomyLines,new LinearLayout.LayoutParams(-1,dp(48)));
-                TextView legend=makeText("Verticales: inicio (canto interno y nariz), zona del arco (limbo y canto externo). "
-                        +"Diagonales: ala nasal → canto externo → nivel de la cola. Horizontales: comparación superior e inferior de los inicios. "
-                        +"Central: eje facial proyectado. El limbo solo se muestra con iris evaluable.",12,0xFFB7C9D5,false);
+                Button tailReference=new Button(this);
+                tailReference.setText("Referencia de cola");tailReference.setAllCaps(false);
+                tailReference.setOnClickListener(v->BrowMappingControls.tail(this,photoView,()->{}));
+                resultList.addView(tailReference,new LinearLayout.LayoutParams(-1,dp(48)));
+                Button measurement=new Button(this);
+                measurement.setText("Medidas y escala");measurement.setAllCaps(false);
+                measurement.setOnClickListener(v->BrowMappingControls.measures(this,photoView));
+                resultList.addView(measurement,new LinearLayout.LayoutParams(-1,dp(48)));
+                TextView legend=makeText("Ejes: centro, nariz, ojos y cola. Niveles: inicios, arcos y proporciones 61.8% / 66.7%. "
+                        +"Cruces: simetría, seis puntos, transiciones y nivel de cola. Espina: centro geométrico, no dirección real de vello.",12,0xFFB7C9D5,false);
                 resultList.addView(legend);
             }
         }

@@ -26,7 +26,9 @@ public class BrowOverlayView extends View {
     private final Map<Integer, PointF> edits = new HashMap<>();
     private final ArrayDeque<Map<Integer, PointF>> history = new ArrayDeque<>();
     private boolean contours = true, points = false, check, faded, editing, suspended;
-    private int mappingMode;
+    private int mappingGroups, tailMode=BrowConstruction.NASAL;
+    private float calibrationMm=Float.NaN;
+    private BrowConstruction.Result construction;
     private int active = -1, activeSide;
     private float downX, downY;
     private Map<Integer, PointF> beforeDrag;
@@ -47,6 +49,7 @@ public class BrowOverlayView extends View {
 
     public void setFaceMappedToPreview(Map<Integer, PointF> face) {
         observed = face;
+        construction=null;
         for (int side = 0; side < 2; side++) {
             PointF inner = face.get(BrowReference.INNER[side]);
             PointF outer = face.get(BrowReference.OUTER[side]);
@@ -58,6 +61,7 @@ public class BrowOverlayView extends View {
     }
 
     private void rebuild(int side) {
+        construction=null;
         shapes[side] = null;
         outlines[side] = null;
         BrowReference basis = axes[side];
@@ -93,11 +97,11 @@ public class BrowOverlayView extends View {
 
     String referenceStatus() {
         if (suspended) return "Ajustes en pausa · revisa en Controles";
-        if (!contours && !points) return "Guías y puntos ocultos";
+        if (!contours && !points && mappingGroups==0) return "Guías y puntos ocultos";
         if (shapes[0] == null && shapes[1] == null) return "Cejas inciertas · vuelve al frente";
         if (shapes[0] == null || shapes[1] == null) return "Solo una ceja evaluable · referencia";
         if (!edits.isEmpty()) return "Ajuste manual · sin validar para depilar";
-        if (mappingMode>0) {
+        if (mappingGroups>0) {
             VisagismMapping.Landmarks lm=index->{PointF p=observed.get(index);return p==null?null:new float[]{p.x,p.y};};
             if (VisagismMapping.plane(lm,VisagismMapping.side(lm,0),VisagismMapping.side(lm,1))==null)
                 return "Contorno visible · visagismo bilateral requiere frente";
@@ -108,6 +112,7 @@ public class BrowOverlayView extends View {
     public void clearFace() {
         finishDrag(false);
         if (!edits.isEmpty() || !history.isEmpty()) suspended = true;
+        construction=null;
         observed = java.util.Collections.emptyMap();
         shapes[0] = shapes[1] = null;
         invalidate();
@@ -129,9 +134,25 @@ public class BrowOverlayView extends View {
         suspended = false;
         setFaceMappedToPreview(observed);
     }
+    boolean isShowingContours(){return contours;}
+    boolean isShowingPoints(){return points;}
+    boolean isEditing(){return editing;}
     void setShowContours(boolean value) { contours = value; invalidate(); }
     void setShowPoints(boolean value) { finishDrag(false); points = value; invalidate(); }
-    void setMappingMode(int value) { mappingMode=Math.max(0,Math.min(2,value)); invalidate(); }
+    void setMappingGroups(int value) { mappingGroups=value&BrowConstruction.ALL; invalidate(); }
+    int mappingGroups(){return mappingGroups;}
+    void setTailMode(int mode){tailMode=Math.max(0,Math.min(2,mode));construction=null;invalidate();}
+    int tailMode(){return tailMode;}
+    float calibrationMm(){return calibrationMm;}
+    void setCalibrationMm(float mm){calibrationMm=mm;}
+    private VisagismMapping.Landmarks landmarks(){
+        return index->{PointF p=observed.get(index);return p==null?null:new float[]{p.x,p.y};};
+    }
+    BrowConstruction.Result construction(){
+        if(faded||shapes[0]==null||shapes[1]==null)return null;
+        if(construction==null)construction=BrowConstruction.compute(landmarks(),outlines,tailMode);
+        return construction;
+    }
     void setStrokeWidthDp(float value) {
         line.setStrokeWidth(dp(value));
         halo.setStrokeWidth(dp(value + .8f));
@@ -196,7 +217,7 @@ public class BrowOverlayView extends View {
             }
             return;
         }
-        if (!faded && mappingMode>0) drawIndependentMapping(canvas);
+        if (!faded && mappingGroups>0) drawIndependentMapping(canvas);
         for (int side = 0; side < 2; side++) {
             BrowReference.Shape shape = shapes[side];
             if (shape == null) continue;
@@ -208,78 +229,55 @@ public class BrowOverlayView extends View {
                 canvas.drawPath(path, line);
             }
             if (points && !faded) {
-                for (int i=0; i<10; i++) {
-                    PointF p = chain[i];
-                    float radius = dp(shape.anchor(i) ? 2.8f : 1.5f);
-                    canvas.drawCircle(p.x,p.y,radius,dot);
-                    canvas.drawCircle(p.x,p.y,radius,rim);
+                if(editing) {
+                    // Raw draggable handles are distinct from the measured six
+                    // construction points, which lie on the rendered curve.
+                    for (int i=0; i<10; i++) {
+                        PointF p = chain[i];
+                        float radius = dp(shape.anchor(i) ? 2.8f : 1.5f);
+                        canvas.drawCircle(p.x,p.y,radius,dot);
+                        canvas.drawCircle(p.x,p.y,radius,rim);
+                    }
+                } else {
+                    NaturalBrowContour c=outlines[side];
+                    if(c!=null) {
+                        float arch=VisagismMapping.apex(c)[0];
+                        float tail=c.u[0]+(c.u[4]-c.u[0])*.91f;
+                        for(float u:new float[]{c.u[0],arch,tail})
+                            for(boolean upper:new boolean[]{true,false}) {
+                                float v=BrowConstruction.edge(c,u,upper);
+                                marker(canvas,new float[]{axes[side].x+axes[side].projectX(u,v),
+                                        axes[side].y+axes[side].projectY(u,v)},2.4f);
+                            }
+                    }
                 }
             }
         }
     }
 
     private void drawIndependentMapping(Canvas canvas) {
-        VisagismMapping.Landmarks lm=index->{
-            PointF p=observed.get(index);
-            return p==null?null:new float[]{p.x,p.y};
-        };
-        VisagismMapping.Side a=VisagismMapping.side(lm,0), b=VisagismMapping.side(lm,1);
-        VisagismMapping.Plane frame=VisagismMapping.plane(lm,a,b);
-        // Construction comparisons are frontal only. The contour itself remains
-        // available in a valid side observation, without projecting false rays.
-        if(frame==null) return;
-        VisagismMapping.Side[] refs={a,b};
-        for(int s=0;s<2;s++){
-            VisagismMapping.Side ref=refs[s];
-            NaturalBrowContour c=outlines[s];
-            if(c==null||shapes[s]==null) continue;
-            float high=VisagismMapping.apex(c)[1]-.09f;
-            float tailV=c.center[4],tailU=ref.tailAt(tailV);
-            // Start: perpendicular above the medial canthus and, if different,
-            // a separate perpendicular from the alar border.
-            drawGuide(canvas,ref.point(0,0),ref.point(ref.verticalAt(frame,0,0,high),high));
-            if(mappingMode==2 && Math.abs(ref.alaU)>.04f)
-                drawGuide(canvas,ref.point(ref.alaU,ref.alaV),ref.point(ref.verticalAt(frame,ref.alaU,ref.alaV,high),high));
-            // Apex: actual iris lateral limbus, only when gaze/iris is plausible;
-            // outer canthus makes the alternate lateral limit explicit.
-            if(ref.irisUsable) drawGuide(canvas,ref.point(ref.limbus,ref.limbusV),ref.point(ref.verticalAt(frame,ref.limbus,ref.limbusV,high),high));
-            if(mappingMode==2 || !ref.irisUsable)
-                drawGuide(canvas,ref.point(1,0),ref.point(ref.verticalAt(frame,1,0,high),high));
-            // Tail: line through the alar reference AND outer canthus, extrapolated
-            // to the estimated brow height. Never pull the line to the contour.
-            if(tailU>.75f && tailU<2.1f)
-                drawGuide(canvas,ref.point(ref.alaU,ref.alaV),ref.point(tailU,tailV));
+        BrowConstruction.Result data=construction();
+        if(data==null)return;
+        int alpha=ray.getAlpha();
+        for(BrowConstruction.Segment segment:data.segments){
+            if((mappingGroups&segment.group)==0)continue;
+            boolean auxiliary=segment.kind==BrowConstruction.Kind.CUPID_TAIL
+                    ||segment.kind==BrowConstruction.Kind.TWO_THIRDS
+                    ||segment.kind==BrowConstruction.Kind.LIMBUS;
+            ray.setAlpha(auxiliary?Math.round(alpha*.58f):alpha);
+            canvas.drawLine(segment.a[0],segment.a[1],segment.b[0],segment.b[1],ray);
         }
-        if(mappingMode==2 && outlines[0]!=null && outlines[1]!=null
-                && shapes[0]!=null && shapes[1]!=null) {
-            float[] h0=a.point(outlines[0].u[0],outlines[0].center[0]);
-            float[] h1=b.point(outlines[1].u[0],outlines[1].center[0]);
-            float head=(frame.vertical(h0)+frame.vertical(h1))*.5f;
-            float top0=frame.vertical(a.point(outlines[0].u[0],
-                    outlines[0].center[0]-outlines[0].radius[0]));
-            float top1=frame.vertical(b.point(outlines[1].u[0],
-                    outlines[1].center[0]-outlines[1].radius[0]));
-            float bot0=frame.vertical(a.point(outlines[0].u[0],
-                    outlines[0].center[0]+outlines[0].radius[0]));
-            float bot1=frame.vertical(b.point(outlines[1].u[0],
-                    outlines[1].center[0]+outlines[1].radius[0]));
-            float from=Math.min(frame.horizontal(a.point(outlines[0].u[4],outlines[0].center[4])),
-                    frame.horizontal(b.point(outlines[1].u[4],outlines[1].center[4])));
-            float to=Math.max(frame.horizontal(a.point(outlines[0].u[4],outlines[0].center[4])),
-                    frame.horizontal(b.point(outlines[1].u[4],outlines[1].center[4])));
-            drawGuide(canvas,frame.point(from,(top0+top1)*.5f),frame.point(to,(top0+top1)*.5f));
-            drawGuide(canvas,frame.point(from,(bot0+bot1)*.5f),frame.point(to,(bot0+bot1)*.5f));
-            // Projected bilateral midline, not a screen-vertical line or a line
-            // claiming that the nose must be perfectly symmetric.
-            float base=Math.max(frame.vertical(a.point(a.alaU,a.alaV)),
-                    frame.vertical(b.point(b.alaU,b.alaV)));
-            drawGuide(canvas,frame.point(0,head-frame.span*.25f),frame.point(0,base));
+        ray.setAlpha(alpha);
+        if((mappingGroups&BrowConstruction.CROSSES)!=0){
+            for(BrowConstruction.Points p:data.points)
+                for(float[] point:p.six())marker(canvas,point,1.8f);
+            marker(canvas,data.shortCross,1.8f);marker(canvas,data.longCross,1.8f);
         }
     }
-
-    private void drawGuide(Canvas canvas,float[] a,float[] b) {
-        if(VisagismMapping.valid(a)&&VisagismMapping.valid(b))
-            canvas.drawLine(a[0],a[1],b[0],b[1],ray);
+    private void marker(Canvas canvas,float[] p,float radius){
+        if(!VisagismMapping.valid(p))return;
+        canvas.drawCircle(p[0],p[1],dp(radius),dot);
+        canvas.drawCircle(p[0],p[1],dp(radius),rim);
     }
 
     private static void buildOutline(Path path, BrowReference basis, NaturalBrowContour outline) {
