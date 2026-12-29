@@ -24,8 +24,8 @@ android {
         applicationId = "com.browlab.app"
         minSdk = 28
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.4.0"
+        versionCode = 19
+        versionName = "0.6.0"
 
         // The first supported build targets modern arm64 Android phones.
         ndk {

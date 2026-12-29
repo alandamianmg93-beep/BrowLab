@@ -10,6 +10,7 @@ on:
       - fix/reliable-capture-and-installation
       - feature/photo-video-intake
       - feature/anatomy-analysis-foundation
+      - feature/natural-visagism-contours
   pull_request:
     branches:
       - main
@@ -115,11 +116,11 @@ jobs:
             echo "commit=$GITHUB_SHA"
             echo "variant=debug"
             echo "application_id=com.browlab.app.debug"
-            echo "version_code=5"
-            echo "version_name=0.4.0-debug"
+            echo "version_code=19"
+            echo "version_name=0.6.0-debug"
             echo "signing_mode=${BROWLAB_SIGNING_MODE:-unknown}"
             echo "certificate_sha256=$ACTUAL_CERT_SHA256"
-            echo "note=Anatomical references for testing only. No hair segmentation or removal guidance."
+            echo "note=Local reference photo, conservative recovery and optional brow journal. No validated hair segmentation."
           } > app/build/outputs/apk/debug/BrowLab-build-info.txt
           python3 - <<'PYTEST' | tee -a app/build/outputs/apk/debug/BrowLab-build-info.txt
           import pathlib, xml.etree.ElementTree as ET
@@ -134,14 +135,14 @@ jobs:
               print(f"{key}={value}")
           assert totals["tests"] > 0 and totals["failures"] == 0 and totals["errors"] == 0
           PYTEST
-          ls -lh "$APK" app/build/outputs/apk/debug/BrowLab-build-info.txt
+          mv "$APK" app/build/outputs/apk/debug/BrowLab-0.6.0-debug.apk
 
       - name: Upload APK and build metadata
         uses: actions/upload-artifact@v4
         with:
-          name: BrowLab-debug-apk
+          name: BrowLab-0.6.0-debug
           path: |
-            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/debug/BrowLab-0.6.0-debug.apk
             app/build/outputs/apk/debug/BrowLab-build-info.txt
           if-no-files-found: error
           retention-days: 14
