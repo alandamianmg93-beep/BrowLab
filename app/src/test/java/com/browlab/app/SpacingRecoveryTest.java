@@ -79,4 +79,19 @@ public class SpacingRecoveryTest {
         assertEquals(BrowConstruction.ALL,view.mappingGroups());
         assertEquals(.72*view.construction().alarGap,view.construction().headGap,.001);
     }
+
+    @Test public void offscreenDuringFixCannotReplaceSeventyFivePercent(){
+        BrowOverlayView view=make();
+        assertTrue(view.applySpacing(new int[]{75,75}));
+        view.hideUncertain();
+        assertFalse(view.fixDesign());
+        view.clearFace();
+        view.setFaceMappedToPreview(face(2));
+        assertFalse(view.fixDesign());
+        assertTrue(view.referenceStatus().contains("75 %"));
+        assertTrue(view.resumeEdits());
+        assertEquals(75,view.currentSpacing()[0]);
+        assertEquals(75,view.currentSpacing()[1]);
+        assertEquals(.75*view.construction().alarGap,view.construction().headGap,.001);
+    }
 }

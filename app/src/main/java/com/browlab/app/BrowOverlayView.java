@@ -176,7 +176,7 @@ public class BrowOverlayView extends View {
         referenceOffsets=BrowDesignHandoff.valid(offsets)?offsets.clone():null;refresh();
     }
     boolean fixDesign(){
-        if(faded||visibleMask!=BrowTrackingPose.BOTH||suspended||shapes[0]==null||shapes[1]==null)return false;
+        if(faded||spacingUnavailable||visibleMask!=BrowTrackingPose.BOTH||suspended||shapes[0]==null||shapes[1]==null)return false;
         VisagismMapping.Side a=VisagismMapping.side(landmarks(),0),b=VisagismMapping.side(landmarks(),1);
         VisagismMapping.Plane plane=VisagismMapping.plane(landmarks(),a,b);
         if(plane==null)return false;
@@ -200,7 +200,7 @@ public class BrowOverlayView extends View {
             if(visibleMask!=BrowTrackingPose.BOTH)return "Perfil · diseño fijado en ceja visible (estimado)";
             if(projected[0]==null||projected[1]==null)return "Diseño parcial · falta una ceja";
             if(viewMode==1)return "Referencia anatómica · diseño fijado oculto";
-            return viewMode==2?"Blanco: actual · color: diseño fijado":"Diseño fijado · registro superficial estimado";
+            return viewMode==2?"Blanco: actual · color: diseño fijado":"Diseño fijado"+spacingLabel()+" · registro estimado";
         }
         if(shapes[0]==null&&shapes[1]==null)return "Cejas inciertas · vuelve al frente";
         if(visibleMask!=BrowTrackingPose.BOTH||shapes[0]==null||shapes[1]==null)

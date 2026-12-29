@@ -388,11 +388,18 @@ public final class MainActivity extends ComponentActivity {
         LinearLayout workRow=new LinearLayout(this);
         Button fixButton=makeButton("FIJAR / LIBERAR DISEÑO");
         fixButton.setOnClickListener(v->{
+            setControlsExpanded(false);
+            if(overlayView.hasSuspendedEdits()){
+                resumeDesign(()->android.widget.Toast.makeText(this,
+                    "Diseño recuperado"+overlayView.spacingLabel()+". Revísalo antes de fijar o liberar.",
+                    android.widget.Toast.LENGTH_LONG).show());
+                return;
+            }
             if(overlayView.hasLock()){
                 overlayView.unfixDesign();
                 android.widget.Toast.makeText(this,"Diseño liberado; vuelven las medidas del contorno actual.",android.widget.Toast.LENGTH_SHORT).show();
             }else new android.app.AlertDialog.Builder(this)
-                .setTitle("¿Fijar el contorno visible?")
+                .setTitle("Fijar diseño"+overlayView.spacingLabel())
                 .setMessage("Se ancla el contorno a la malla de ambas cejas para proyectarlo durante giros. Fíjalo de frente y solo tras revisar qué quieres conservar. El registro sigue siendo estimado; no detecta pelos ni garantiza una depilación exacta.")
                 .setNegativeButton("Cancelar",null)
                 .setPositiveButton("Fijar",(d,w)->{
@@ -400,7 +407,9 @@ public final class MainActivity extends ComponentActivity {
                         edit.setSelected(false);edit.setText("EDITAR PUNTOS");
                         setControlsExpanded(false);
                         android.widget.Toast.makeText(this,"Diseño fijado; gira lentamente para revisarlo.",android.widget.Toast.LENGTH_SHORT).show();
-                    }else android.widget.Toast.makeText(this,"No se pudo fijar: centra el rostro de frente y deja ambas cejas visibles.",android.widget.Toast.LENGTH_LONG).show();
+                    }else if(overlayView.hasSuspendedEdits()){
+                        resumeDesign(null);
+                    }else android.widget.Toast.makeText(this,"Sin fijar. Aleja un poco el teléfono y muestra ambas cejas de frente.",android.widget.Toast.LENGTH_LONG).show();
                 }).show();
         });
         workRow.addView(fixButton,new LinearLayout.LayoutParams(0,dp(49),1));
