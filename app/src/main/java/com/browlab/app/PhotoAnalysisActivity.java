@@ -356,6 +356,121 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         return desc.toString();
     }
 
+    private RecoveryDesign recovery,acceptedRecovery;
+    private Runnable recoveryRefresh;
+    private final androidx.activity.result.ActivityResultLauncher<String> selectPhoto=
+        registerForActivityResult(new androidx.activity.result.contract.ActivityResultContracts.GetContent(),uri->{
+            if(uri==null||destroyed||recalculating||recoveryRefresh==null)return;
+            android.app.AlertDialog waiting=new android.app.AlertDialog.Builder(this)
+                .setMessage("Comprobando la foto en el teléfono…").setCancelable(false).show();
+            analysisExecutor.execute(()->{
+                NaturalBrowContour[] found=null;
+                try{found=readReference(uri);}catch(Exception ignored){}
+                final NaturalBrowContour[] source=found;
+                runOnUiThread(()->{
+                    if(destroyed)return;
+                    waiting.dismiss();
+                    if(source==null){
+                        new android.app.AlertDialog.Builder(this).setTitle("Referencia insuficiente")
+                            .setMessage("Conservamos tu diseño anterior. Elige una foto frontal de una sola persona, con ambas cejas completas, sin filtros y con luz uniforme. Una foto muy recortada puede fallar.")
+                            .setPositiveButton("Elegir otra",(d,w)->selectReference())
+                            .setNegativeButton("Cerrar",null).show();
+                    }else intensity(source);
+                });
+            });
+        });
+    private void selectReference(){selectPhoto.launch("image/*");}
+    private static float brightness(Bitmap image,float px,float py){
+        int x=Math.round(px),y=Math.round(py);
+        if(x<0||y<0||x>=image.getWidth()||y>=image.getHeight())return Float.NaN;
+        int color=image.getPixel(x,y);
+        return .2126f*((color>>16)&255)+.7152f*((color>>8)&255)+.0722f*(color&255);
+    }
+    private NaturalBrowContour[] readReference(Uri uri)throws Exception{
+        Bitmap source=decodeAndScale(uri);
+        if(source==null)return null;
+        Bitmap rotated=null;
+        FaceLandmarker model=null;
+        try{
+            model=FaceLandmarker.createFromOptions(this,FaceLandmarker.FaceLandmarkerOptions.builder()
+                .setBaseOptions(BaseOptions.builder().setModelAssetPath("face_landmarker.task").build())
+                .setRunningMode(RunningMode.IMAGE).setNumFaces(2).setMinFaceDetectionConfidence(.55f)
+                .setMinFacePresenceConfidence(.55f).build());
+            UprightFacePhoto upright=UprightFacePhoto.detect(source,model,"referencia");
+            final Bitmap image=upright.bitmap;rotated=image;
+            List<List<NormalizedLandmark>> faces=upright.result.faceLandmarks();
+            if(faces.size()!=1||faces.get(0).size()<455)return null;
+            List<NormalizedLandmark> face=faces.get(0);
+            float[][] coords=new float[face.size()][3];
+            for(int i=0;i<coords.length;i++){
+                NormalizedLandmark p=face.get(i);
+                coords[i]=new float[]{p.x(),p.y(),p.z()};
+            }
+            if(ViewOrientationAssessor.classifyFront(ViewOrientationAssessor.noseOffset(coords))
+                !=ViewOrientationAssessor.Classification.FRONT_CANDIDATE)return null;
+            VisagismMapping.Landmarks lm=i->i<0||i>=coords.length?null:
+                new float[]{coords[i][0]*image.getWidth(),coords[i][1]*image.getHeight()};
+            NaturalBrowContour[] contours=new NaturalBrowContour[2];
+            for(int s=0;s<2;s++){
+                VisagismDesign.Input r=photoInput(lm,s);
+                if(r==null||r.curve(r.observed)==null)return null;
+                PhotoBrowEvidence.Luminance lum=(x,y)->brightness(image,x,y);
+                BrowTexture t=BrowTexture.read(r.map.eye,r.curve(r.observed),lum);
+                if(t==null||t.count<18)return null;
+                float[] offsets=t.bands(r.x,r.y);
+                if(offsets==null)offsets=PhotoBrowEvidence.estimate(r.map.eye,r.x,r.y,lum);
+                contours[s]=r.curve(offsets);
+                if(contours[s]==null)return null;
+            }
+            return contours;
+        }finally{
+            if(model!=null)model.close();
+            if(rotated!=null&&rotated!=source)rotated.recycle();
+            source.recycle();
+        }
+    }
+    private void applyRecovery(RecoveryDesign next){
+        if(recalculating||recoveryRefresh==null||proposedPlan==null)return;
+        recovery=next;browStyle=BrowStyle.NATURAL;
+        recoveryRefresh.run();
+    }
+    private void intensity(NaturalBrowContour[] source){
+        int current=recovery==null?50:recovery.intensity;
+        LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(22),dp(12),dp(22),dp(6));
+        TextView label=new TextView(this);label.setText("Intensidad · "+current+" %");box.addView(label);
+        android.widget.SeekBar bar=new android.widget.SeekBar(this);bar.setMax(100);bar.setProgress(current);
+        bar.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener(){
+            public void onProgressChanged(android.widget.SeekBar b,int p,boolean user){label.setText("Intensidad · "+p+" %");}
+            public void onStartTrackingTouch(android.widget.SeekBar b){}
+            public void onStopTrackingTouch(android.widget.SeekBar b){}
+        });
+        box.addView(bar);
+        TextView note=new TextView(this);
+        note.setText("0 % conserva el cuerpo observado. 100 % aplica todo el ajuste permitido. Se mantienen los inicios y las colas del diseño. "+
+            (source==null?"Se suavizan estrechamientos locales.":"Se combinan grosor y curva de ambas cejas de tu foto con el visagismo actual. La referencia solo se usa en este análisis.")+
+            " Este modo sustituye al estilo activo.");
+        box.addView(note);
+        new android.app.AlertDialog.Builder(this).setTitle(source==null?"Recuperación natural":"Mi referencia")
+            .setView(box).setNegativeButton("Cancelar",null)
+            .setPositiveButton("Ver propuesta",(d,w)->applyRecovery(new RecoveryDesign(bar.getProgress(),source))).show();
+    }
+    private void recoveryMenu(){
+        if(recalculating)return;
+        if(proposedPlan==null||!proposedPlan.contrastSupported){
+            toast("Falta contraste en las cejas actuales. Repite la frontal con luz uniforme y sin filtros.");return;
+        }
+        String[] choices=recovery==null?new String[]{"Conservar forma natural","Elegir mi foto de referencia"}:
+            new String[]{"Conservar forma natural","Elegir mi foto de referencia","Ajustar intensidad","Volver al diseño base"};
+        new android.app.AlertDialog.Builder(this).setTitle("Recuperación · foto frontal")
+            .setItems(choices,(d,w)->{
+                if(w==0)intensity(null);
+                if(w==1)selectReference();
+                if(w==2)intensity(recovery.reference);
+                if(w==3)applyRecovery(null);
+            }).setNegativeButton("Cerrar",null).show();
+    }
+
     private VisagismDesign.Plan estimateBrowProposal(ViewResult front,int mode,float dynamic){
         patches=null;
         VisagismMapping.Landmarks lm=photoLandmarks(front);
@@ -365,12 +480,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         if(plane==null)return null;
         bridgeAvailable=true;
         Bitmap image=front.previewBitmap;
-        PhotoBrowEvidence.Luminance lum=(px,py)->{
-            int x=Math.round(px),y=Math.round(py);
-            if(x<0||y<0||x>=image.getWidth()||y>=image.getHeight())return Float.NaN;
-            int color=image.getPixel(x,y);
-            return .2126f*((color>>16)&255)+.7152f*((color>>8)&255)+.0722f*(color&255);
-        };
+        PhotoBrowEvidence.Luminance lum=(px,py)->brightness(image,px,py);
         BrowTexture[] texture=new BrowTexture[2];
         VisagismDesign.Input[] measured=new VisagismDesign.Input[2];
         for(int i=0;i<2;i++){
@@ -388,7 +498,8 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
             NasalSpacing adjusted=NasalSpacing.fit(lm,plan.offsets,manualSpacing[0],manualSpacing[1]);
             plan=adjusted==null?null:adjusted.override(plan,lm);
         }
-        if(plan!=null)plan=plan.styled(browStyle,lm);
+        if(recovery!=null)plan=recovery.apply(plan,raw,lm);
+        else if(plan!=null)plan=plan.styled(browStyle,lm);
         if(plan!=null&&plan.contrastSupported){
             PhotoFinish a=PhotoFinish.render(image,plan,0,texture[0]),b=PhotoFinish.render(image,plan,1,texture[1]);
             if(a!=null&&b!=null)patches=new PhotoFinish[]{a,b};
@@ -416,7 +527,9 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                 +" Se muestra solo la referencia anatómica."
                 +individualRationale(front,null);
         boolean measured=proposedPlan.contrastSupported;
-        return (measured?"PROPUESTA FRONTAL · "+BrowStyle.NAMES[browStyle]+"\n":
+        return (measured?"Señal local en ambas cejas · contraste estimado, no precisión clínica.\n":"Señal insuficiente · revisa la luz y el enfoque.\n")
+                +(recovery==null?"":recovery.label()+" · se conserva el grosor observado en tres puntos por ceja. El azul sugiere dónde esperar o probar relleno, sin predecir el crecimiento.\n")
+                +(measured?"PROPUESTA FRONTAL · "+BrowStyle.NAMES[browStyle]+"\n":
                 "SIMULACIÓN GEOMÉTRICA FRONTAL · solo vista previa\nNo se confirmó el contorno de vello con contraste local. Esta alternativa se calcula desde los puntos anatómicos; no puede trasladarse al visor como diseño de trabajo ni utilizarse para decidir qué pelo retirar.\n")
                 +proposedPlan.after.measured()+" de 15 referencias evaluables. "
                 +(manualSpacing==null?"El contorno se calcula con las referencias visibles. ":"Elegiste la separación de los inicios. Se volvieron a medir las referencias con tu ajuste. ")
@@ -445,6 +558,8 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
             runOnUiThread(()->{
                 if(destroyed)return;
                 proposedPlan=ready;
+                if(ready!=null)acceptedRecovery=recovery;
+                else recovery=acceptedRecovery;
                 if(ready==null&&prior!=null){
                     proposedPlan=prior;patches=previousPatches;
                     browStyle=prior.style;manualSpacing=prior.context.mapping.manual;
@@ -702,6 +817,11 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                 rationale.setPadding(0,dp(12),0,dp(8));
                 photoView.setPatches(patches);
                 photoView.setStartMode(startMode);
+                Button recover=action("Recuperación · mi referencia");
+                recover.setOnClickListener(v->recoveryMenu());
+                Button journal=action("Evolución · guardar o comparar fotos");
+                journal.setEnabled(frontEligible);
+                journal.setOnClickListener(v->new GrowthJournal(this,GrowthJournal.crop(result.previewBitmap,photoLandmarks(result))).show());
                 Button style=action("Tipo de ceja · "+BrowStyle.NAMES[browStyle]);
                 style.setEnabled(frontEligible&&proposedPlan!=null);
                 Button spacing=action("Ajustar entrecejo");
@@ -757,8 +877,10 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                 dynamicButton.setText("Incluir comparación de ojos");dynamicButton.setAllCaps(false);
                 dynamicButton.setEnabled(frontEligible);
                 Runnable refresh=()->{
+                    recover.setEnabled(!recalculating);
+                    recover.setText(recovery==null?"Recuperación · mi referencia":recovery.label());
                     style.setEnabled(proposedPlan!=null&&!recalculating);
-                    style.setText("Tipo de ceja · "+BrowStyle.NAMES[browStyle]);
+                    style.setText(recovery==null?"Tipo de ceja · "+BrowStyle.NAMES[browStyle]:"Cambiar a un estilo clásico");
                     spacing.setEnabled(proposedPlan!=null&&!recalculating);
                     spacing.setText(manualSpacing==null?"Ajustar entrecejo":"Ajustar entrecejo · manual");
                     method.setText((manualSpacing==null?"Inicio · ":"Restaurar inicio · ")+StartMapping.NAMES[startMode]);
@@ -774,8 +896,10 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                     if(liveAction!=null)liveAction.setText(liveLabel());
                     dynamicButton.setText(Float.isFinite(proposalDynamic)?"Quitar comparación de ojos":"Incluir comparación de ojos");
                 };
-                style.setOnClickListener(v->BrowStylePicker.show(this,browStyle,mode->{
-                    if(mode==browStyle||recalculating||proposedPlan==null)return;
+                recoveryRefresh=()->recalculateProposal(result,photoView,photoView.tailMode(),proposalDynamic,refresh);
+                style.setOnClickListener(v->BrowStylePicker.show(this,recovery==null?browStyle:-1,mode->{
+                    if((mode==browStyle&&recovery==null)||recalculating||proposedPlan==null)return;
+                    recovery=null;
                     browStyle=mode;
                     recalculateProposal(result,photoView,photoView.tailMode(),proposalDynamic,refresh);
                 }));
@@ -939,7 +1063,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                 int i=patches==null?3:which;
                 view.setEffect(i);
                 finishLegend.setVisibility(android.view.View.VISIBLE);
-                finishLegend.setText(i==1?"Verde · contraste dentro del diseño. Rojo · posible exceso exterior, revisar. Amarillo · incierto. Azul · posible falta de cobertura. Sin color · sin clasificación. No identifica pelos individuales."
+                finishLegend.setText(i==1?"Verde · conservar. Azul · posible falta de cobertura, dejar crecer o probar relleno. Amarillo · incierto. Rojo · revisar contraste exterior. Sin color · sin datos. No identifica pelos ni indica qué retirar."
                         :i==2?"Acabado aproximado. Se atenúa el contraste exterior y se realza el interior, sin añadir vello.":"Fotografía original sin guías.");
             }).show();
     }
