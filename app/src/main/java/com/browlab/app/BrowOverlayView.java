@@ -30,7 +30,35 @@ public class BrowOverlayView extends View {
     private Map<Integer, PointF> observed = java.util.Collections.emptyMap();
     // Only local per-eye deltas are stored. Never hold screen-space edits across frames.
     private final Map<Integer, PointF> edits = new HashMap<>();
-    private final ArrayDeque<Map<Integer, PointF>> history = new ArrayDeque<>();
+    private static final class Snapshot {
+        final Map<Integer,PointF> points;
+        final int[] spacing;
+        Snapshot(Map<Integer,PointF> points,int[] spacing){
+            this.points=points;this.spacing=spacing;
+        }
+    }
+    private final ArrayDeque<Snapshot> history=new ArrayDeque<>();
+    private int[] spacingTarget;
+    private boolean spacingUnavailable;
+    private Runnable pauseListener;
+    void onPauseChanged(Runnable listener){pauseListener=listener;}
+    private void pause(boolean value){
+        if(value==suspended)return;
+        suspended=value;
+        if(pauseListener!=null)pauseListener.run();
+    }
+    String spacingLabel(){
+        if(spacingTarget==null)return "";
+        if(spacingTarget[0]==spacingTarget[1])return " · "+spacingTarget[0]+" %";
+        return " · A "+spacingTarget[0]+" % / B "+spacingTarget[1]+" %";
+    }
+    int[] targetSpacing(){return spacingTarget==null?null:spacingTarget.clone();}
+    private void installHeads(NasalSpacing fit){
+        for(int i=0;i<2;i++)for(int j=4;j<=5;j++){
+            int k=i*10+j;
+            edits.put(BrowReference.CHAINS[i][j],new PointF(fit.offsets[20+k],fit.offsets[k]));
+        }
+    }
     private boolean contours = true, points = false, check, faded, editing, suspended;
     private int mappingGroups, tailMode=BrowConstruction.NASAL;
     private float calibrationMm=Float.NaN;
@@ -59,6 +87,16 @@ public class BrowOverlayView extends View {
     }
     void setFaceMappedToPreview(Map<Integer, PointF> face,int mask) {
         observed = face;visibleMask=mask;
+        spacingUnavailable=false;
+        if(spacingTarget!=null&&!suspended&&!hasLock()&&active<0&&mask==3&&!face.isEmpty()){
+            // Resolve absolute targets against the current nose, not yesterday's pixel deltas.
+            VisagismMapping.Landmarks lm=landmarks();
+            if(VisagismMapping.plane(lm,VisagismMapping.side(lm,0),VisagismMapping.side(lm,1))!=null){
+                NasalSpacing fit=NasalSpacing.fit(lm,editOffsets(),spacingTarget[0],spacingTarget[1]);
+                if(fit==null)spacingUnavailable=true;
+                else installHeads(fit);
+            }
+        }
         construction=null;
         for (int side = 0; side < 2; side++) {
             PointF inner = face.get(BrowReference.INNER[side]);
@@ -153,7 +191,8 @@ public class BrowOverlayView extends View {
     }
     private void refresh(){setFaceMappedToPreview(observed,visibleMask);}
     String referenceStatus() {
-        if(suspended)return "Diseño en pausa · confirma el rostro en Controles";
+        if(suspended)return "Diseño en pausa"+spacingLabel()+" · toca para retomar";
+        if(spacingUnavailable)return "Entrecejo fuera de rango · mira de frente";
         if(!contours&&!points&&mappingGroups==0)return "Guías y puntos ocultos";
         if(lockActive()){
             boolean any=projected[0]!=null||projected[1]!=null;
@@ -166,6 +205,7 @@ public class BrowOverlayView extends View {
         if(shapes[0]==null&&shapes[1]==null)return "Cejas inciertas · vuelve al frente";
         if(visibleMask!=BrowTrackingPose.BOTH||shapes[0]==null||shapes[1]==null)
             return "Perfil · referencia de la ceja visible, no bilateral";
+        if(spacingTarget!=null)return "Entrecejo"+spacingLabel()+" · simulación";
         if(!edits.isEmpty())return "Propuesta / ajuste · sin validar para depilar";
         if(mappingGroups>0&&VisagismMapping.plane(landmarks(),VisagismMapping.side(landmarks(),0),VisagismMapping.side(landmarks(),1))==null)
             return "Contorno visible · medidas bilaterales requieren frente";
@@ -180,7 +220,7 @@ public class BrowOverlayView extends View {
     }
     public void clearFace() {
         finishDrag(false);
-        if (hasDesign() || !history.isEmpty()) suspended = true;
+        if (hasDesign() || !history.isEmpty()) pause(true);
         construction=null;
         observed = java.util.Collections.emptyMap();
         shapes[0] = shapes[1] = null;
@@ -202,7 +242,14 @@ public class BrowOverlayView extends View {
     boolean hasSuspendedEdits() { return suspended; }
     boolean resumeEdits() {
         if(faded||visibleMask!=BrowTrackingPose.BOTH||shapes[0]==null||shapes[1]==null)return false;
-        suspended = false;refresh();return true;
+        if(!suspended||VisagismMapping.plane(landmarks(),VisagismMapping.side(landmarks(),0),
+                VisagismMapping.side(landmarks(),1))==null)return false;
+        pause(false);refresh();
+        if(spacingUnavailable||shapes[0]==null||shapes[1]==null||
+                (hasLock()&&(projected[0]==null||projected[1]==null))){
+            pause(true);refresh();return false;
+        }
+        viewMode=0;construction=null;invalidate();return true;
     }
     boolean isShowingContours(){return contours;}
     boolean isShowingPoints(){return points;}
@@ -233,7 +280,7 @@ public class BrowOverlayView extends View {
         return index->{PointF p=observed.get(index);return p==null?null:new float[]{p.x,p.y};};
     }
     BrowConstruction.Result construction(){
-        if(faded||lockActive()||visibleMask!=BrowTrackingPose.BOTH||shapes[0]==null||shapes[1]==null)return null;
+        if(suspended||spacingUnavailable||faded||lockActive()||visibleMask!=BrowTrackingPose.BOTH||shapes[0]==null||shapes[1]==null)return null;
         if(construction==null)construction=BrowConstruction.compute(landmarks(),viewMode==1?actual:outlines,tailMode);
         return construction;
     }
@@ -293,16 +340,15 @@ public class BrowOverlayView extends View {
         if(fit==null)return false;
         Map<Integer,PointF> previous=new HashMap<>(edits);
         boolean locked=lockActive();
-        for(int i=0;i<2;i++)for(int j=4;j<=5;j++){
-            int k=i*10+j;
-            edits.put(BrowReference.CHAINS[i][j],new PointF(fit.offsets[20+k],fit.offsets[k]));
-        }
+        int[] oldTarget=spacingTarget;
+        spacingTarget=requested.clone();
+        installHeads(fit);
         refresh();
         if(shapes[0]==null||shapes[1]==null||(locked&&!fixDesign())){
-            edits.clear();edits.putAll(previous);refresh();return false;
+            spacingTarget=oldTarget;edits.clear();edits.putAll(previous);refresh();return false;
         }
         if(history.size()>=32)history.removeFirst();
-        history.addLast(previous);
+        history.addLast(new Snapshot(previous,oldTarget));
         viewMode=0;construction=null;contours=true;check=false;
         invalidate();return true;
     }
@@ -340,8 +386,9 @@ public class BrowOverlayView extends View {
         finishDrag(false);unfixDesign();
         Map<Integer, PointF> old = new HashMap<>(edits);
         boolean wasSuspended = suspended;
+        int[] oldTarget=spacingTarget;spacingTarget=null;
         edits.clear();
-        suspended = false;
+        pause(false);
         for (int side=0;side<2;side++) for(int j=0;j<10;j++) {
             float offset=offsets[side*10+j];
             float du=offsets.length==40?offsets[20+side*10+j]:0;
@@ -349,7 +396,7 @@ public class BrowOverlayView extends View {
         }
         refresh();
         if (shapes[0]==null || shapes[1]==null) {
-            edits.clear(); edits.putAll(old); suspended=wasSuspended;
+            edits.clear(); edits.putAll(old); spacingTarget=oldTarget;pause(wasSuspended);
             refresh();
             return false;
         }
@@ -360,15 +407,15 @@ public class BrowOverlayView extends View {
     void resetAdjustments() {
         finishDrag(false);locks[0]=locks[1]=null;projected[0]=projected[1]=null;viewMode=0;
         edits.clear();
-        history.clear();
-        suspended = false;
+        history.clear();spacingTarget=null;
+        pause(false);
         refresh();
     }
     void undo() {
-        finishDrag(false);if(hasLock())unfixDesign();
         if (history.isEmpty() || suspended) return;
+        finishDrag(false);if(hasLock())unfixDesign();
         edits.clear();
-        edits.putAll(history.removeLast());
+        Snapshot previous=history.removeLast();spacingTarget=previous.spacing;edits.putAll(previous.points);
         refresh();
     }
 
@@ -386,6 +433,7 @@ public class BrowOverlayView extends View {
             }
             return;
         }
+        if(suspended||spacingUnavailable)return;
         if(!faded&&mappingGroups>0&&!lockActive())drawIndependentMapping(canvas);
         if(!faded&&mappingGroups>0&&lockActive())drawFixedConstruction(canvas);
         for(int side=0;side<2;side++){
@@ -529,7 +577,9 @@ public class BrowOverlayView extends View {
         if (active == -1) return;
         if (keep && !edits.equals(beforeDrag)) {
             if (history.size() >= 32) history.removeFirst();
-            history.addLast(beforeDrag);
+            history.addLast(new Snapshot(beforeDrag,spacingTarget));
+            if(active==BrowReference.CHAINS[activeSide][4]||active==BrowReference.CHAINS[activeSide][5])
+                spacingTarget=null;
         } else if (!keep) {
             edits.clear();
             edits.putAll(beforeDrag);

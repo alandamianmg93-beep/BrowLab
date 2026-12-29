@@ -265,11 +265,25 @@ public final class MainActivity extends ComponentActivity {
         statusText.setContentDescription(null);
         statusParams.setMargins(dp(12), dp(62), dp(12), 0);
         root.addView(statusText, statusParams);
-        statusText.setOnClickListener(v -> new android.app.AlertDialog.Builder(this)
+        Button resume=makeButton("RETOMAR DISEÑO");
+        resume.setVisibility(View.GONE);
+        bottomPanel.addView(resume,new LinearLayout.LayoutParams(-1,dp(48)));
+        resume.setOnClickListener(v->resumeDesign(null));
+        overlayView.onPauseChanged(()->{
+            boolean paused=overlayView.hasSuspendedEdits();
+            resume.setText("RETOMAR DISEÑO"+overlayView.spacingLabel());
+            resume.setVisibility(paused?View.VISIBLE:View.GONE);
+            statusText.setBackground(panelBackground(paused?0xff83420c:0xCC0A1420,0x5539D9E8,14));
+            if(paused&&controlsPanel instanceof ScrollView)((ScrollView)controlsPanel).scrollTo(0,0);
+        });
+        statusText.setOnClickListener(v -> {
+            if(overlayView.hasSuspendedEdits()){resumeDesign(null);return;}
+            new android.app.AlertDialog.Builder(this)
                 .setTitle("Alineación del vídeo")
                 .setMessage(diagnostic + "\n\nEl recorte y la rotación son comprobaciones técnicas. "
                         + "Verifica los puntos con ambos ojos y la nariz visibles.")
-                .setPositiveButton("Cerrar", null).show());
+                .setPositiveButton("Cerrar", null).show();
+        });
 
         scanButton = makeButton("REGISTRAR VISTAS DEL ROSTRO");
         scanButton.setTextSize(13);
@@ -333,16 +347,7 @@ public final class MainActivity extends ComponentActivity {
         LinearLayout adjustments = new LinearLayout(this);
         Button edit = makeButton("EDITAR PUNTOS");
         edit.setOnClickListener(v -> {
-            if (overlayView.hasSuspendedEdits()) {
-                new android.app.AlertDialog.Builder(this)
-                        .setTitle("¿Retomar tus ajustes?")
-                        .setMessage("Se perdió la continuidad del rostro. Comprueba que sea la misma persona.")
-                        .setPositiveButton("Retomar", (dialog, which) -> {
-                            if(!overlayView.resumeEdits())android.widget.Toast.makeText(this,"Vuelve al frente para retomar el diseño.",android.widget.Toast.LENGTH_LONG).show();
-                        })
-                        .setNegativeButton("Mantener en pausa", null).show();
-                return;
-            }
+            if(overlayView.hasSuspendedEdits()){resumeDesign(null);return;}
             boolean enabled = !edit.isSelected();
             edit.setSelected(enabled);
             edit.setText(enabled ? "BLOQUEAR PUNTOS" : "EDITAR PUNTOS");
@@ -368,7 +373,11 @@ public final class MainActivity extends ComponentActivity {
                 android.widget.Toast.makeText(this,"Espera a que se alinee la propuesta.",android.widget.Toast.LENGTH_SHORT).show();
                 return;
             }
-            SpacingControls.open(this,overlayView,null,overlayView.hasDesign()?overlayView.currentSpacing():null,values->{
+            if(overlayView.hasSuspendedEdits()){
+                resumeDesign(()->spacingButton.performClick());return;
+            }
+            int[] target=overlayView.targetSpacing();
+            SpacingControls.open(this,overlayView,null,target!=null?target:overlayView.hasDesign()?overlayView.currentSpacing():null,values->{
                 if(!overlayView.applySpacing(values))return false;
                 showContours=true;contourButton.setText("GUÍAS  ON");verifyAnchors=false;
                 android.widget.Toast.makeText(this,"Inicio ajustado. Puedes usar Deshacer ajuste.",android.widget.Toast.LENGTH_SHORT).show();
@@ -646,8 +655,26 @@ public final class MainActivity extends ComponentActivity {
         return super.dispatchTouchEvent(event);
     }
 
+    private void resumeDesign(Runnable next){
+        setControlsExpanded(false);
+        new android.app.AlertDialog.Builder(this)
+            .setTitle("Retomar diseño"+overlayView.spacingLabel())
+            .setMessage("Se interrumpió el seguimiento. Mira de frente y confirma que eres la misma persona para recuperar tus ajustes.")
+            .setPositiveButton("Soy yo · retomar",(dialog,which)->{
+                if(!overlayView.resumeEdits()){
+                    android.widget.Toast.makeText(this,"Coloca ambas cejas de frente y vuelve a tocar el aviso.",android.widget.Toast.LENGTH_LONG).show();
+                    return;
+                }
+                verifyAnchors=false;overlayView.showAlignmentCheck(false);
+                statusText.setText(overlayView.referenceStatus());
+                if(next!=null)next.run();
+            })
+            .setNegativeButton("Mantener en pausa",null).show();
+    }
+
     private void setControlsExpanded(boolean expanded) {
         if (controlsPanel == null || controlsToggleButton == null) return;
+        if(expanded&&overlayView.hasSuspendedEdits())controlsPanel.scrollTo(0,0);
         controlsPanel.setVisibility(expanded ? View.VISIBLE : View.GONE);
         controlsToggleButton.setText(expanded ? "Cerrar  ▴" : "Controles  ▾");
         statusText.setVisibility(expanded ? View.GONE : View.VISIBLE);
@@ -911,6 +938,9 @@ public final class MainActivity extends ComponentActivity {
         mainHandler.postAtTime(expireOverlay, captured + LiveContinuity.MAX_AGE_MS);
         overlayView.setFaded(false);
         overlayView.setFaceMappedToPreview(points,mask);
+        if(!scanMode&&overlayView.hasSuspendedEdits()&&pendingReviewedProposal==null){
+            statusText.setText(overlayView.referenceStatus());return;
+        }
         if (!scanMode && pendingReviewedProposal!=null) {
             if (now>proposalDeadline) {
                 pendingReviewedProposal=null;
