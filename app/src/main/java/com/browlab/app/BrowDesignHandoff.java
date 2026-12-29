@@ -6,7 +6,11 @@ final class BrowDesignHandoff {
     private static Reviewed pending;
     static final class Reviewed {
         final float[] offsets; final int tailMode,startMode;
-        Reviewed(float[] offsets,int tailMode,int startMode){this.startMode=startMode;this.offsets=offsets.clone();this.tailMode=tailMode;}
+        final int style;
+        final int[] spacing;
+        Reviewed(float[] offsets,int tailMode,int startMode,int style,int[] spacing){
+            this.style=style;this.spacing=spacing==null?null:spacing.clone();
+            this.startMode=startMode;this.offsets=offsets.clone();this.tailMode=tailMode;}
     }
     private BrowDesignHandoff() {}
     static synchronized void publish(float[] offsets) {
@@ -16,7 +20,12 @@ final class BrowDesignHandoff {
         publish(offsets,mode,0);
     }
     static synchronized void publish(float[] offsets,int mode,int start){
-        pending=valid(offsets)&&mode>=0&&mode<=2&&start>=0&&start<=4?new Reviewed(offsets,mode,start):null;
+        publish(offsets,mode,start,0,null);
+    }
+    static synchronized void publish(float[] offsets,int mode,int start,int style,int[] spacing){
+        boolean ok=spacing==null||(spacing.length==2&&spacing[0]>=50&&spacing[0]<=130&&spacing[1]>=50&&spacing[1]<=130);
+        pending=ok&&BrowStyle.valid(style)&&valid(offsets)&&mode>=0&&mode<=2&&start>=0&&start<=4?
+            new Reviewed(offsets,mode,start,style,spacing):null;
     }
     static synchronized Reviewed take(){Reviewed result=pending;pending=null;return result;}
     static synchronized float[] consume() {

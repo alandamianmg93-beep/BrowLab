@@ -49,6 +49,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
     private int proposalTailMode=BrowConstruction.NASAL;
     private int startMode=StartMapping.AUTO;
     private int[] manualSpacing;
+    private int browStyle;
     private PhotoFinish[] patches;
     private boolean bridgeAvailable;
     private TextView finishLegend;
@@ -319,7 +320,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
         NaturalBrowContour[] curves=new NaturalBrowContour[2];
         for(int s=0;s<2;s++){
             float[] local=offsets==null?new float[10]:java.util.Arrays.copyOfRange(offsets,s*10,s*10+10);
-            NaturalBrowContour c=input[s].curve(local,offsets,s);
+            NaturalBrowContour c=proposedPlan==null?input[s].curve(local,offsets,s):proposedPlan.curve(s);
             curves[s]=c;
             desc.append("\nCeja ").append(s==0?"A":"B").append(": ")
                     .append(BrowDesignRationale.explain(c));
@@ -387,6 +388,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
             NasalSpacing adjusted=NasalSpacing.fit(lm,plan.offsets,manualSpacing[0],manualSpacing[1]);
             plan=adjusted==null?null:adjusted.override(plan,lm);
         }
+        if(plan!=null)plan=plan.styled(browStyle,lm);
         if(plan!=null&&plan.contrastSupported){
             PhotoFinish a=PhotoFinish.render(image,plan,0,texture[0]),b=PhotoFinish.render(image,plan,1,texture[1]);
             if(a!=null&&b!=null)patches=new PhotoFinish[]{a,b};
@@ -414,7 +416,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                 +" Se muestra solo la referencia anatómica."
                 +individualRationale(front,null);
         boolean measured=proposedPlan.contrastSupported;
-        return (measured?"PROPUESTA FRONTAL · Natural y conservadora\n":
+        return (measured?"PROPUESTA FRONTAL · "+BrowStyle.NAMES[browStyle]+"\n":
                 "SIMULACIÓN GEOMÉTRICA FRONTAL · solo vista previa\nNo se confirmó el contorno de vello con contraste local. Esta alternativa se calcula desde los puntos anatómicos; no puede trasladarse al visor como diseño de trabajo ni utilizarse para decidir qué pelo retirar.\n")
                 +proposedPlan.after.measured()+" de 15 referencias evaluables. "
                 +(manualSpacing==null?"El contorno se calcula con las referencias visibles. ":"Elegiste la separación de los inicios. Se volvieron a medir las referencias con tu ajuste. ")
@@ -445,7 +447,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                 proposedPlan=ready;
                 if(ready==null&&prior!=null){
                     proposedPlan=prior;patches=previousPatches;
-                    manualSpacing=prior.context.mapping.manual;
+                    browStyle=prior.style;manualSpacing=prior.context.mapping.manual;
                     startMode=prior.context.mapping.mode;
                     proposalTailMode=oldTail;proposalDynamic=oldDynamic;
                     view.setTailMode(oldTail);view.setStartMode(startMode);
@@ -454,7 +456,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                 proposedOffsets=proposedPlan==null?null:proposedPlan.offsets.clone();
                 recalculating=false;
                 view.setReferenceOffsets(proposedPlan==null||!proposedPlan.contrastSupported?null:proposedPlan.observedOffsets);
-                view.setPatches(patches);view.showProposal(proposedOffsets);
+                view.setPatches(patches);view.showProposal(proposedOffsets,browStyle);
                 view.setViewMode(0);
                 refresh.run();
             });
@@ -700,6 +702,8 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                 rationale.setPadding(0,dp(12),0,dp(8));
                 photoView.setPatches(patches);
                 photoView.setStartMode(startMode);
+                Button style=action("Tipo de ceja · "+BrowStyle.NAMES[browStyle]);
+                style.setEnabled(frontEligible&&proposedPlan!=null);
                 Button spacing=action("Ajustar entrecejo");
                 spacing.setEnabled(frontEligible&&proposedPlan!=null);
                 Button method=action("Inicio · "+StartMapping.NAMES[startMode]);
@@ -716,7 +720,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                 history.setOnClickListener(v->history(photoView));
                 photoView.setReferenceOffsets(proposedPlan==null||!proposedPlan.contrastSupported?null:proposedPlan.observedOffsets);
                 if(proposedPlan!=null&&!proposedPlan.contrastSupported)photoView.setPalette(0xFFFFD166,0xFFFFFFFF);
-                if(proposedOffsets!=null)photoView.showProposal(proposedOffsets);
+                if(proposedOffsets!=null)photoView.showProposal(proposedOffsets,browStyle);
                 Button compare=new Button(this);
                 compareAction=compare;
                 compare.setText(proposedPlan==null?"Vista de referencia":"Vista: propuesta · tocar para comparar");
@@ -753,6 +757,8 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                 dynamicButton.setText("Incluir comparación de ojos");dynamicButton.setAllCaps(false);
                 dynamicButton.setEnabled(frontEligible);
                 Runnable refresh=()->{
+                    style.setEnabled(proposedPlan!=null&&!recalculating);
+                    style.setText("Tipo de ceja · "+BrowStyle.NAMES[browStyle]);
                     spacing.setEnabled(proposedPlan!=null&&!recalculating);
                     spacing.setText(manualSpacing==null?"Ajustar entrecejo":"Ajustar entrecejo · manual");
                     method.setText((manualSpacing==null?"Inicio · ":"Restaurar inicio · ")+StartMapping.NAMES[startMode]);
@@ -768,12 +774,17 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
                     if(liveAction!=null)liveAction.setText(liveLabel());
                     dynamicButton.setText(Float.isFinite(proposalDynamic)?"Quitar comparación de ojos":"Incluir comparación de ojos");
                 };
+                style.setOnClickListener(v->BrowStylePicker.show(this,browStyle,mode->{
+                    if(mode==browStyle||recalculating||proposedPlan==null)return;
+                    browStyle=mode;
+                    recalculateProposal(result,photoView,photoView.tailMode(),proposalDynamic,refresh);
+                }));
                 spacing.setOnClickListener(v->{
                     if(recalculating||proposedPlan==null)return;
                     showActive(photoView);
-                    photoView.showProposal(proposedOffsets);
+                    photoView.showProposal(proposedOffsets,browStyle);
                     BrowPhotoOverlayView picture=new BrowPhotoOverlayView(this,result.previewBitmap,result.points);
-                    picture.showProposal(proposedOffsets);
+                    picture.showProposal(proposedOffsets,browStyle);
                     picture.spacingCrop();
                     SpacingControls.open(this,photoView,picture,manualSpacing,values->{
                         manualSpacing=values;
@@ -968,7 +979,7 @@ public final class PhotoAnalysisActivity extends ComponentActivity {
     }
 
     private void openLive(float[] offsets) {
-        BrowDesignHandoff.publish(canUseLive()?offsets:null,proposalTailMode,startMode);
+        BrowDesignHandoff.publish(canUseLive()?offsets:null,proposalTailMode,startMode,browStyle,manualSpacing);
         Intent intent=new Intent(this,MainActivity.class);
         intent.putExtra("browlab.clear_review",offsets==null);
         intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);

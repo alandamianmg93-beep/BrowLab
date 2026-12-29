@@ -68,10 +68,12 @@ public final class BrowPhotoOverlayView extends BrowOverlayView {
         });
     }
 
-    void showProposal(float[] offsets) {
+    void showProposal(float[] offsets) {showProposal(offsets,0);}
+    void showProposal(float[] offsets,int style) {
         proposed=BrowDesignHandoff.valid(offsets)?offsets.clone():null;
         proposalInstalled=false;
         resetAdjustments();
+        if(proposed!=null)displayStyle(style);
         focus=-1;
         remap();
     }

@@ -42,6 +42,28 @@ final class NaturalBrowContour {
         return new NaturalBrowContour(u,c,r,head);
     }
 
+    // User-selected cosmetic variants. Preserve the rounded head, all horizontal
+    // stations and the tip. Always start from the current unstyled contour.
+    NaturalBrowContour styled(int mode){
+        if(mode==BrowStyle.NATURAL)return this;
+        if(!BrowStyle.valid(mode))throw new IllegalArgumentException();
+        float[] c=center.clone(),r=radius.clone();
+        for(int i=1;i<4;i++){
+            float t=(u[i]-u[0])/(u[4]-u[0]);
+            float chord=center[0]+t*(center[4]-center[0]);
+            if(mode==BrowStyle.MASCULINE){
+                c[i]+=Math.max(-.038f,Math.min(.038f,.30f*(chord-center[i])));
+                r[i]=Math.min(.5f,r[i]+Math.min(.018f,r[i]*.125f));
+            }else{
+                float dist=(t-.65f)/.26f;
+                float lift=Math.min(.055f,.52f*radius[0])*(float)Math.exp(-dist*dist);
+                c[i]-=lift;
+                r[i]=Math.max(.008f,r[i]*(1-.16f*t));
+            }
+        }
+        return new NaturalBrowContour(u.clone(),c,r,headLimit);
+    }
+
     /** Shape-preserving PCHIP tangents; extrema are not amplified. */
     private static float[] slopes(float[] x, float[] y) {
         int n=x.length;

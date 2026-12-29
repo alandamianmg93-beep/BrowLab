@@ -112,7 +112,7 @@ public final class MainActivity extends ComponentActivity {
     private boolean showPoints = false;
 
     private final BrowRelaxationCheck relaxation=new BrowRelaxationCheck();
-    private float[] pendingReviewedProposal;
+    private BrowDesignHandoff.Reviewed pendingReviewedProposal;
     private long proposalDeadline;
     private volatile float[] latestFacePoseMatrix;
     private final ArrayDeque<List<float[]>> recentLandmarkFrames = new ArrayDeque<>();
@@ -165,7 +165,7 @@ public final class MainActivity extends ComponentActivity {
         getWindow().setNavigationBarColor(Color.rgb(8, 11, 16));
         buildInterface();
         BrowDesignHandoff.Reviewed reviewed=BrowDesignHandoff.take();
-        pendingReviewedProposal=reviewed==null?null:reviewed.offsets;
+        pendingReviewedProposal=reviewed;
         if(reviewed!=null){overlayView.setTailMode(reviewed.tailMode);overlayView.setStartMode(reviewed.startMode);}
         proposalDeadline=SystemClock.uptimeMillis()+30_000L;
 
@@ -366,6 +366,25 @@ public final class MainActivity extends ComponentActivity {
         undo.setOnClickListener(v -> overlayView.undo());
         adjustments.addView(undo,new LinearLayout.LayoutParams(0,dp(48),1));
         bottomPanel.addView(adjustments);
+        Button styleButton=makeButton("TIPO DE CEJA");
+        styleButton.setOnClickListener(v->{
+            setControlsExpanded(false);
+            if(overlayView.hasSuspendedEdits()){
+                resumeDesign(()->styleButton.performClick());return;
+            }
+            if(pendingReviewedProposal!=null){
+                android.widget.Toast.makeText(this,"Espera a que se alinee el diseño.",android.widget.Toast.LENGTH_SHORT).show();return;
+            }
+            BrowStylePicker.show(this,overlayView.browStyle(),mode->{
+                if(!overlayView.chooseStyle(mode)){
+                    android.widget.Toast.makeText(this,"Se conserva el diseño anterior. Mira de frente con ambas cejas visibles y vuelve a probar.",android.widget.Toast.LENGTH_LONG).show();
+                    return;
+                }
+                showContours=true;overlayView.setShowContours(true);contourButton.setText("GUÍAS  ON");
+                verifyAnchors=false;overlayView.showAlignmentCheck(false);
+            });
+        });
+        bottomPanel.addView(styleButton,new LinearLayout.LayoutParams(-1,dp(48)));
         Button spacingButton=makeButton("AJUSTAR ENTRECEJO");
         spacingButton.setOnClickListener(v->{
             setControlsExpanded(false);
@@ -756,7 +775,7 @@ public final class MainActivity extends ComponentActivity {
             overlayView.resetAdjustments();
             overlayView.setTailMode(reviewed.tailMode);
             overlayView.setStartMode(reviewed.startMode);
-            pendingReviewedProposal=reviewed.offsets;
+            pendingReviewedProposal=reviewed;
             proposalDeadline=SystemClock.uptimeMillis()+30_000L;
         }
     }

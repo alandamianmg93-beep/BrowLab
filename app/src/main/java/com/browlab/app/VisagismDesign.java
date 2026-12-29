@@ -41,6 +41,21 @@ final class VisagismDesign {
         final float initialCost,finalCost;
         final int candidates;
         final boolean contrastSupported;
+        int style=BrowStyle.NATURAL;
+        Plan styled(int mode,VisagismMapping.Landmarks lm){
+            if(mode==style)return this;
+            if(style!=BrowStyle.NATURAL||!BrowStyle.valid(mode))return null;
+            BrowDesignCriteria.Context ctx=BrowDesignCriteria.context(context.baseline,context.lip,context.tailMode,context.dynamic);
+            if(ctx==null)return null;
+            ctx.mapping=context.mapping;
+            for(int i=0;i<2;i++)ctx.finalCurves[i]=curve(i).styled(mode);
+            BrowConstruction.Result now=BrowConstruction.compute(lm,ctx.finalCurves,ctx.tailMode);
+            BrowDesignCriteria.Assessment review=BrowDesignCriteria.evaluate(ctx,now);
+            if(review==null||!review.valid)return null;
+            Plan out=new Plan(offsets,observedOffsets,ctx,before,review,initialCost,
+                    BrowDesignCriteria.score(ctx,review,before),candidates,contrastSupported);
+            out.style=mode;return out;
+        }
         Plan(float[] offsets,float[] observedOffsets,BrowDesignCriteria.Context ctx,BrowDesignCriteria.Assessment before,
              BrowDesignCriteria.Assessment after,float start,float end,int candidates,boolean contrastSupported){
             this.offsets=offsets.clone();this.observedOffsets=observedOffsets.clone();context=ctx;this.before=before;this.after=after;
@@ -51,7 +66,7 @@ final class VisagismDesign {
         }
         String changes(){
             if(context.mapping==null)return "";
-            StringBuilder out=new StringBuilder(context.mapping.explanation);
+            StringBuilder out=new StringBuilder(BrowStyle.DESCRIPTIONS[style]).append("\n").append(context.mapping.explanation);
             for(int i=0;i<2;i++){
                 NaturalBrowContour b=context.baseline.curve[i],c=curve(i);
                 out.append(String.format(java.util.Locale.US,"\n%s · inicio %+.1f%%, cola %+.1f%%, grosor medio %+.1f%%.",
