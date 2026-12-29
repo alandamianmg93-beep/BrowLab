@@ -94,4 +94,44 @@ public class SpacingRecoveryTest {
         assertEquals(75,view.currentSpacing()[1]);
         assertEquals(.75*view.construction().alarGap,view.construction().headGap,.001);
     }
+
+    @Test public void stableLiveFramesAutoResumeMasculineLockedAt75(){
+        BrowOverlayView v=make();
+        assertTrue(v.applySpacing(new int[]{75,75}));
+        assertTrue(v.chooseStyle(BrowStyle.MASCULINE));
+        assertTrue(v.fixDesign());
+        v.setMappingGroups(BrowConstruction.ALL);
+        v.setViewMode(2);
+        v.clearFace();
+        v.presentTrackedFace(face(0),BrowTrackingPose.A);
+        assertTrue(v.hasSuspendedEdits());
+        v.presentTrackedFace(face(0),BrowTrackingPose.BOTH);
+        assertFalse(v.hasSuspendedEdits());assertTrue(v.lockActive());
+        assertEquals(BrowStyle.MASCULINE,v.browStyle());
+        assertArrayEquals(new int[]{75,75},v.targetSpacing());
+        assertEquals(2,v.viewMode());assertEquals(BrowConstruction.ALL,v.mappingGroups());
+    }
+    @Test public void recoveryRejectsMissingOffscreenAndStaleFramesAndRetries(){
+        BrowOverlayView v=make();
+        v.clearFace();
+        Map<Integer,PointF> broken=face(0);broken.remove(1);
+        v.presentTrackedFace(broken,3);assertTrue(v.hasSuspendedEdits());
+        broken=face(0);broken.get(70).x=-1;
+        v.presentTrackedFace(broken,3);assertTrue(v.hasSuspendedEdits());
+        v.setFaded(true);v.presentTrackedFace(face(0),3);assertTrue(v.hasSuspendedEdits());
+        v.setFaded(false);v.presentTrackedFace(face(3),3);
+        assertFalse(v.hasSuspendedEdits());assertEquals(72,v.currentSpacing()[0]);
+        assertEquals(72,v.currentSpacing()[1]);
+    }
+    @Test public void recoveryKeepsIndependentStartsAndDoesNotUndoReset(){
+        BrowOverlayView v=make();
+        assertTrue(v.applySpacing(new int[]{75,81}));
+        for(int n=0;n<4;n++){
+            v.clearFace();v.presentTrackedFace(face(n),3);
+            assertArrayEquals(new int[]{75,81},v.currentSpacing());
+        }
+        v.undo();assertArrayEquals(new int[]{72,72},v.currentSpacing());
+        v.clearFace();v.resetAdjustments();v.presentTrackedFace(face(0),3);
+        assertFalse(v.hasDesign());assertNull(v.targetSpacing());
+    }
 }

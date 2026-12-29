@@ -263,19 +263,7 @@ public final class MainActivity extends ComponentActivity {
         statusText.setContentDescription(null);
         statusParams.setMargins(dp(12), dp(62), dp(12), 0);
         root.addView(statusText, statusParams);
-        Button resume=makeButton("RETOMAR DISEÑO");
-        resume.setVisibility(View.GONE);
-        bottomPanel.addView(resume,new LinearLayout.LayoutParams(-1,dp(48)));
-        resume.setOnClickListener(v->resumeDesign(null));
-        overlayView.onPauseChanged(()->{
-            boolean paused=overlayView.hasSuspendedEdits();
-            resume.setText("RETOMAR DISEÑO"+overlayView.spacingLabel());
-            resume.setVisibility(paused?View.VISIBLE:View.GONE);
-            statusText.setBackground(panelBackground(paused?0xff83420c:0xCC0A1420,0x5539D9E8,14));
-            if(paused&&controlsPanel instanceof ScrollView)((ScrollView)controlsPanel).scrollTo(0,0);
-        });
         statusText.setOnClickListener(v -> {
-            if(overlayView.hasSuspendedEdits()){resumeDesign(null);return;}
             new android.app.AlertDialog.Builder(this)
                 .setTitle("Alineación del vídeo")
                 .setMessage(diagnostic + "\n\nEl recorte y la rotación son comprobaciones técnicas. "
@@ -345,7 +333,7 @@ public final class MainActivity extends ComponentActivity {
         LinearLayout adjustments = new LinearLayout(this);
         Button edit = makeButton("EDITAR PUNTOS");
         edit.setOnClickListener(v -> {
-            if(overlayView.hasSuspendedEdits()){resumeDesign(null);return;}
+            if(overlayView.hasSuspendedEdits()){waitingForAlignment();return;}
             boolean enabled = !edit.isSelected();
             edit.setSelected(enabled);
             edit.setText(enabled ? "BLOQUEAR PUNTOS" : "EDITAR PUNTOS");
@@ -368,7 +356,7 @@ public final class MainActivity extends ComponentActivity {
         styleButton.setOnClickListener(v->{
             setControlsExpanded(false);
             if(overlayView.hasSuspendedEdits()){
-                resumeDesign(()->styleButton.performClick());return;
+                waitingForAlignment();return;
             }
             if(pendingReviewedProposal!=null){
                 android.widget.Toast.makeText(this,"Espera a que se alinee el diseño.",android.widget.Toast.LENGTH_SHORT).show();return;
@@ -391,7 +379,7 @@ public final class MainActivity extends ComponentActivity {
                 return;
             }
             if(overlayView.hasSuspendedEdits()){
-                resumeDesign(()->spacingButton.performClick());return;
+                waitingForAlignment();return;
             }
             int[] target=overlayView.targetSpacing();
             SpacingControls.open(this,overlayView,null,target!=null?target:overlayView.hasDesign()?overlayView.currentSpacing():null,values->{
@@ -407,9 +395,7 @@ public final class MainActivity extends ComponentActivity {
         fixButton.setOnClickListener(v->{
             setControlsExpanded(false);
             if(overlayView.hasSuspendedEdits()){
-                resumeDesign(()->android.widget.Toast.makeText(this,
-                    "Diseño recuperado"+overlayView.spacingLabel()+". Revísalo antes de fijar o liberar.",
-                    android.widget.Toast.LENGTH_LONG).show());
+                waitingForAlignment();
                 return;
             }
             if(overlayView.hasLock()){
@@ -425,7 +411,7 @@ public final class MainActivity extends ComponentActivity {
                         setControlsExpanded(false);
                         android.widget.Toast.makeText(this,"Diseño fijado; gira lentamente para revisarlo.",android.widget.Toast.LENGTH_SHORT).show();
                     }else if(overlayView.hasSuspendedEdits()){
-                        resumeDesign(null);
+                        waitingForAlignment();
                     }else android.widget.Toast.makeText(this,"Sin fijar. Aleja un poco el teléfono y muestra ambas cejas de frente.",android.widget.Toast.LENGTH_LONG).show();
                 }).show();
         });
@@ -558,7 +544,7 @@ public final class MainActivity extends ComponentActivity {
         });
 
         TextView note = new TextView(this);
-        note.setText("Fija un diseño de frente y compara con la referencia actual. En perfil se proyecta solo la ceja visible; las medidas bilaterales requieren vista frontal. No delimita vello real.");
+        note.setText("El diseño se retoma automáticamente al volver de frente. Usa Reiniciar antes de cambiar de persona. En perfil se proyecta solo la ceja visible; las medidas bilaterales requieren vista frontal. No delimita vello real.");
         note.setTextColor(0xFF8FA4B5);
         note.setTextSize(10);
         note.setGravity(Gravity.CENTER);
@@ -684,26 +670,14 @@ public final class MainActivity extends ComponentActivity {
         return super.dispatchTouchEvent(event);
     }
 
-    private void resumeDesign(Runnable next){
+    private void waitingForAlignment(){
         setControlsExpanded(false);
-        new android.app.AlertDialog.Builder(this)
-            .setTitle("Retomar diseño"+overlayView.spacingLabel())
-            .setMessage("Se interrumpió el seguimiento. Mira de frente y confirma que eres la misma persona para recuperar tus ajustes.")
-            .setPositiveButton("Soy yo · retomar",(dialog,which)->{
-                if(!overlayView.resumeEdits()){
-                    android.widget.Toast.makeText(this,"Coloca ambas cejas de frente y vuelve a tocar el aviso.",android.widget.Toast.LENGTH_LONG).show();
-                    return;
-                }
-                verifyAnchors=false;overlayView.showAlignmentCheck(false);
-                statusText.setText(overlayView.referenceStatus());
-                if(next!=null)next.run();
-            })
-            .setNegativeButton("Mantener en pausa",null).show();
+        android.widget.Toast.makeText(this,"Mira de frente. El diseño volverá automáticamente al alinearse.",
+                android.widget.Toast.LENGTH_SHORT).show();
     }
 
     private void setControlsExpanded(boolean expanded) {
         if (controlsPanel == null || controlsToggleButton == null) return;
-        if(expanded&&overlayView.hasSuspendedEdits())controlsPanel.scrollTo(0,0);
         controlsPanel.setVisibility(expanded ? View.VISIBLE : View.GONE);
         controlsToggleButton.setText(expanded ? "Cerrar  ▴" : "Controles  ▾");
         statusText.setVisibility(expanded ? View.GONE : View.VISIBLE);
@@ -853,7 +827,7 @@ public final class MainActivity extends ComponentActivity {
     private boolean verifyAnchors;
     private final Runnable expireOverlay = () -> {
         resetTracking();
-        if (!scanMode && started) statusText.setText("Seguimiento en pausa · centra el rostro");
+        if (!scanMode && started) statusText.setText("Buscando rostro · vuelve al centro");
     };
 
     private void clearSamples() {
@@ -884,7 +858,7 @@ public final class MainActivity extends ComponentActivity {
         overlayView.hideUncertain(); // never display stale cutting boundaries
         mainHandler.removeCallbacks(expireOverlay);
         mainHandler.postAtTime(expireOverlay,lastGoodTime+LiveContinuity.MAX_AGE_MS);
-        statusText.setText("Referencia en pausa · "+reason+" · diseño conservado");
+        statusText.setText("Realineando · "+reason+" · diseño conservado");
         return true;
     }
 
@@ -937,7 +911,7 @@ public final class MainActivity extends ComponentActivity {
         }
         if(reason!=null||nose==null||a==null||b==null||left==null||right==null){
             if(briefLiveUncertainty(now,reason==null?"referencias incompletas":reason))return;
-            pauseFrame(target,"Guías en pausa · "+(reason==null?"referencias incompletas":reason));
+            pauseFrame(target,"Realineando · "+(reason==null?"referencias incompletas":reason));
             diagnostic=info+"\n"+reason;return;
         }
         LiveContinuity.State state=continuity.observe(captured,now,nose.x,nose.y,
@@ -966,7 +940,9 @@ public final class MainActivity extends ComponentActivity {
         mainHandler.removeCallbacks(expireOverlay);
         mainHandler.postAtTime(expireOverlay, captured + LiveContinuity.MAX_AGE_MS);
         overlayView.setFaded(false);
-        overlayView.setFaceMappedToPreview(points,mask);
+        // Only reached for a fresh, single-face frame after the continuity check.
+        if(!scanMode&&pendingReviewedProposal==null)overlayView.presentTrackedFace(points,mask);
+        else overlayView.setFaceMappedToPreview(points,mask);
         if(!scanMode&&overlayView.hasSuspendedEdits()&&pendingReviewedProposal==null){
             statusText.setText(overlayView.referenceStatus());return;
         }

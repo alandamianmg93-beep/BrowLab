@@ -210,7 +210,7 @@ public class BrowOverlayView extends View {
     }
     private void refresh(){setFaceMappedToPreview(observed,visibleMask);}
     String referenceStatus() {
-        if(suspended)return "Diseño en pausa"+spacingLabel()+" · toca para retomar";
+        if(suspended)return "Realineando"+BrowStyle.suffix(browStyle)+spacingLabel()+" · mira de frente";
         if(spacingUnavailable)return "Entrecejo fuera de rango · mira de frente";
         if(!contours&&!points&&mappingGroups==0)return "Guías y puntos ocultos";
         if(lockActive()){
@@ -260,16 +260,24 @@ public class BrowOverlayView extends View {
     }
     void setEditing(boolean value) { finishDrag(false); if(value&&hasLock())unfixDesign(); editing = value; }
     boolean hasSuspendedEdits() { return suspended; }
+    // Separate live frames from photo remapping and internal refreshes. Only the
+    // camera pipeline can re-arm edits after LiveContinuity returns TRACKING.
+    void presentTrackedFace(Map<Integer,PointF> face,int mask){
+        setFaceMappedToPreview(face,mask);
+        if(suspended&&mask==BrowTrackingPose.BOTH)resumeEdits();
+    }
     boolean resumeEdits() {
         if(faded||visibleMask!=BrowTrackingPose.BOTH||shapes[0]==null||shapes[1]==null)return false;
         if(!suspended||VisagismMapping.plane(landmarks(),VisagismMapping.side(landmarks(),0),
                 VisagismMapping.side(landmarks(),1))==null)return false;
-        pause(false);refresh();
+        // Validate before notifying the UI. Do not publish a failed recovery.
+        suspended=false;refresh();
         if(spacingUnavailable||shapes[0]==null||shapes[1]==null||
                 (hasLock()&&(projected[0]==null||projected[1]==null))){
-            pause(true);refresh();return false;
+            suspended=true;refresh();return false;
         }
-        viewMode=0;construction=null;invalidate();return true;
+        if(pauseListener!=null)pauseListener.run();
+        construction=null;invalidate();return true;
     }
     boolean isShowingContours(){return contours;}
     boolean isShowingPoints(){return points;}
