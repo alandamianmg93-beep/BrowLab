@@ -58,4 +58,25 @@ public class SpacingRecoveryTest {
         view.resetAdjustments();assertFalse(view.hasSuspendedEdits());
         assertNull(view.targetSpacing());
     }
+
+    @Test public void fullLayersAndMaximumStrokeKeepManualStartsAfterPause(){
+        BrowOverlayView view=make();
+        android.graphics.Canvas canvas=new android.graphics.Canvas(android.graphics.Bitmap.createBitmap(600,650,android.graphics.Bitmap.Config.ARGB_8888));
+        view.setMappingGroups(BrowConstruction.ALL);
+        view.setStrokeWidthDp(.55f+22*.1f);
+        view.setShowPoints(true);
+        for(int m=0;m<5;m++){
+            view.setStartMode(m);
+            view.setTailMode(m%3);
+            view.setFaceMappedToPreview(face(m));
+            view.draw(canvas);
+            assertEquals(72,view.currentSpacing()[0]);
+            assertEquals(72,view.currentSpacing()[1]);
+        }
+        view.clearFace();view.setFaceMappedToPreview(face(0));view.draw(canvas);
+        assertNull(view.construction());
+        assertTrue(view.resumeEdits());view.draw(canvas);
+        assertEquals(BrowConstruction.ALL,view.mappingGroups());
+        assertEquals(.72*view.construction().alarGap,view.construction().headGap,.001);
+    }
 }

@@ -507,6 +507,7 @@ public class BrowOverlayView extends View {
             if(plane==null)return;
             float[][] m=projected[0].markers,n=projected[1].markers;
             if((mappingGroups&BrowConstruction.AXES)!=0){
+                markChosenStart(canvas,plane,0,m[0],m[3]);markChosenStart(canvas,plane,1,n[0],n[3]);
                 BrowConstruction.Result ref=BrowConstruction.compute(landmarks(),actual,tailMode);
                 if(ref!=null)for(BrowConstruction.Segment q:ref.segments)
                     if(q.group==BrowConstruction.AXES&&guide(q))canvas.drawLine(q.a[0],q.a[1],q.b[0],q.b[1],ray);
@@ -530,6 +531,19 @@ public class BrowOverlayView extends View {
         }
     }
 
+    private void markChosenStart(Canvas canvas,VisagismMapping.Plane plane,int side,float[] upper,float[] lower){
+        if(spacingTarget==null||viewMode==1||(mappingGroups&BrowConstruction.AXES)==0)return;
+        float[] ala=landmarks().get(BrowReference.ALA[side]);
+        if(!VisagismMapping.valid(ala))return;
+        float[] head=BrowConstruction.mid(upper,lower);
+        float h=plane.horizontal(head);
+        float[] top=plane.point(h,plane.vertical(upper)-.035f*plane.span);
+        float[] base=plane.point(h,plane.vertical(ala));
+        chosenGuide.setColor(0xffffcf57);
+        canvas.drawLine(top[0],top[1],base[0],base[1],chosenGuide);
+        canvas.drawCircle(head[0],head[1],dp(3.5f),chosenGuide);
+    }
+
     private void drawIndependentMapping(Canvas canvas) {
         BrowConstruction.Result data=construction();
         if(data==null)return;
@@ -543,6 +557,7 @@ public class BrowOverlayView extends View {
             canvas.drawLine(segment.a[0],segment.a[1],segment.b[0],segment.b[1],ray);
         }
         ray.setAlpha(alpha);
+        for(int i=0;i<2;i++)markChosenStart(canvas,data.plane,i,data.points[i].hu,data.points[i].hl);
         if((mappingGroups&BrowConstruction.CROSSES)!=0){
             for(BrowConstruction.Points p:data.points)
                 for(float[] point:p.six())marker(canvas,point,1.8f);
