@@ -205,11 +205,6 @@ public final class MainActivity extends ComponentActivity {
         flashButton = makeButton("Luz");
         flashButton.setEnabled(false);
         flashButton.setOnClickListener(v -> toggleFlashMode());
-        FrameLayout.LayoutParams light = new FrameLayout.LayoutParams(dp(88), dp(48),
-                Gravity.TOP | Gravity.START);
-        light.setMargins(dp(10), dp(8), dp(10), 0);
-        root.addView(flashButton, light);
-
         cameraSwitchButton = makeButton("↻  Cámara");
         cameraSwitchButton.setTextSize(12);
         cameraSwitchButton.setOnClickListener(v -> switchCamera());
@@ -222,10 +217,6 @@ public final class MainActivity extends ComponentActivity {
         logo.setImageResource(com.browlab.app.R.drawable.ic_browlab);
         logo.setAlpha(.72f);
         logo.setContentDescription("BrowLab");
-        FrameLayout.LayoutParams mark = new FrameLayout.LayoutParams(dp(40),dp(40),Gravity.TOP|Gravity.END);
-        mark.setMargins(dp(12),dp(12),dp(12),0);
-        root.addView(logo,mark);
-
         LinearLayout bottomPanel = new LinearLayout(this);
         bottomPanel.setOrientation(LinearLayout.VERTICAL);
         bottomPanel.setPadding(dp(16), dp(16), dp(16), dp(14));
@@ -235,11 +226,18 @@ public final class MainActivity extends ComponentActivity {
         statusRow.setOrientation(LinearLayout.HORIZONTAL);
         statusRow.setGravity(Gravity.CENTER_VERTICAL);
         TextView sectionLabel = new TextView(this);
-        sectionLabel.setText("ANÁLISIS EN TIEMPO REAL");
+        String version="";
+        try{
+            version=getPackageManager().getPackageInfo(getPackageName(),0).versionName;
+        }catch(android.content.pm.PackageManager.NameNotFoundException ignored){}
+        sectionLabel.setText("BrowLab · "+version);
         sectionLabel.setTextColor(0xFF65E5EE);
         sectionLabel.setTextSize(10);
         sectionLabel.setLetterSpacing(0.12f);
         sectionLabel.setTypeface(null, android.graphics.Typeface.BOLD);
+        LinearLayout.LayoutParams logoParams=new LinearLayout.LayoutParams(dp(26),dp(26));
+        logoParams.setMarginEnd(dp(6));
+        statusRow.addView(logo,logoParams);
         statusRow.addView(sectionLabel, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         TextView liveLabel = new TextView(this);
@@ -596,10 +594,13 @@ public final class MainActivity extends ComponentActivity {
         controlsToggleButton.setBackground(panelBackground(0xE610202D, 0xAA39D9E8, 18));
         controlsToggleButton.setOnClickListener(v ->
                 setControlsExpanded(controlsPanel.getVisibility() != View.VISIBLE));
-        FrameLayout.LayoutParams toggleParams = new FrameLayout.LayoutParams(
-                dp(132), dp(48), Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        toggleParams.setMargins(dp(42), dp(8), 0, 0);
-        root.addView(controlsToggleButton, toggleParams);
+        Button styleShortcut=makeButton("Tipo de ceja");
+        styleShortcut.setBackground(panelBackground(0xff55e4e8,0xff55e4e8,16));
+        styleShortcut.setOnClickListener(v->styleButton.performClick());
+        CameraHeader header=new CameraHeader(this,flashButton,controlsToggleButton,styleShortcut,dp(6));
+        FrameLayout.LayoutParams headerParams=new FrameLayout.LayoutParams(-1,dp(48),Gravity.TOP);
+        headerParams.setMargins(dp(10),dp(8),dp(10),0);
+        root.addView(header,headerParams);
 
         // Keep the primary image-analysis workflow visible without opening controls.
         primaryAnalysisButton = makeButton("Diseñar con fotos o vídeo");
